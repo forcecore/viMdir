@@ -1,4 +1,4 @@
-use crate::app::{App, DeleteAction, Modal};
+use crate::app::{Action, App, DeleteAction, Modal, TreePurpose};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -25,7 +25,7 @@ pub const MENU: &[&str] = &[
     "MCD directory tree     F10",
 ];
 
-pub const HELP: &str = "MDIR · Rust edition\n\nNAVIGATION\n  Up/Down             Previous/next entry\n  Left/Right          Previous/next column\n  Home/End            First/last entry\n  PgUp/PgDn           Previous/next page\n  Enter / Tab         Enter directory or view file\n  . / Backspace       Parent (Backspace edits an active search)\n  \\                   Root directory\n  ~ / |               Home directory\n  F10                 MCD directory tree\n  F11                 Change directory (supports ~/ paths)\n  Alt+Left/Right      Back/forward directory history\n  Type a name         Prefix search; resets after two seconds\n  Ctrl+L              Next prefix match\n\nSELECTION AND FILES\n  Space               Mark/unmark and advance\n  Alt+U / Ctrl+A      Select all / clear all\n  * / Ctrl+U          Invert selection\n  + / -               Select/deselect by wildcard (* and ?)\n  Alt+C / Insert      Copy marked entries, or current entry\n  Alt+M / F6          Move marked entries, or current entry\n  Alt+R / F2          Rename current entry\n  F7                  Create directory\n  Alt+D / F8 / Del    Move to trash; confirm Yes + Enter\n  Shift+Delete        Permanently delete; confirm Yes + Enter\n  Alt+V / F3          View text (UTF-8 replacement, max 2 MiB)\n  F4                  Edit with $EDITOR (executable path), or vi\n  F9                  File information\n\nDISPLAY\n  Alt+1..6            Number of columns\n  Alt+N/E/S/T         Sort by name/extension/size/modified\n  Alt+-              Reverse sort (directories remain first)\n  Alt+Z               Show/hide dotfiles\n  F5 / Ctrl+R         Refresh\n  F12                 Command menu\n  / or ?              Run a shell command in this directory\n  Esc                 Close dialog or clear selection/search\n  Ctrl+U in input     Clear input; Backspace edits; Enter accepts\n  Alt+X / Ctrl+Q      Exit to shell in this directory*\n\n* Source shell/mdir.sh for shell directory integration.\n\nExisting destinations are never overwritten. Directory copies do not\nfollow symlinks. Moves within a filesystem are atomic; moves across\nfilesystems require copy then delete. Operations run in the foreground.\nFailures may leave partial copies: inspect the error and operation log.\n\nThis is a new implementation inspired by MDIR and LinM. It does not\nrun DOS programs or yet implement archives or FTP/SFTP.\n\nMCD: Up/Down select; Right/+ expands; Left/- collapses; Left on a\nclosed branch or . moves to parent; Enter chooses; Esc cancels.\nType to find in expanded branches; Ctrl+L/Space finds next.\nF2/F5 reloads a branch; Home/End and PgUp/PgDn navigate.\nDot-directories are included; symlinks are excluded to prevent cycles.\n\nViewer: Up/Down, PgUp/PgDn, Home/End; Esc or q closes.";
+pub const HELP: &str = "MDIR · Rust edition\n\nNAVIGATION\n  Up/Down             Previous/next entry\n  Left/Right          Previous/next column\n  Home/End            First/last entry\n  PgUp/PgDn           Previous/next page\n  Enter / Tab         Enter directory or view file\n  . / Backspace       Parent (Backspace edits an active search)\n  \\                   Root directory\n  ~ / |               Home directory\n  F10                 MCD directory tree\n  F11                 Change directory (supports ~/ paths)\n  Alt+Left/Right      Back/forward directory history\n  Type a name         Prefix search; resets after two seconds\n  Ctrl+L              Next prefix match\n\nSELECTION AND FILES\n  Space               Mark/unmark and advance\n  Alt+U / Ctrl+A      Select all / clear all\n  * / Ctrl+U          Invert selection\n  + / -               Select/deselect by wildcard (* and ?)\n  Alt+C / Insert      Copy marked entries, or current entry\n  Alt+M / F6          Move marked entries, or current entry\n  Alt+R / F2          Rename current entry\n  F7                  Create directory\n  Alt+D / F8 / Del    Move to trash; confirm Yes + Enter\n  Shift+Delete        Permanently delete; confirm Yes + Enter\n  Alt+V / F3          View text (UTF-8 replacement, max 2 MiB)\n  F4                  Edit with $EDITOR (executable path), or vi\n  F9                  File information\n\nDISPLAY\n  Alt+1..6            Number of columns\n  Alt+N/E/S/T         Sort by name/extension/size/modified\n  Alt+-              Reverse sort (directories remain first)\n  Alt+Z               Show/hide dotfiles\n  F5 / Ctrl+R         Refresh\n  F12                 Command menu\n  / or ?              Run a shell command in this directory\n  Esc                 Close dialog or clear selection/search\n  Ctrl+U in input     Clear input; Backspace edits; Enter accepts\n  F10 in Copy/Move    Pick destination with MCD; Enter fills field\n  Alt+X / Ctrl+Q      Exit to shell in this directory*\n\n* Source shell/mdir.sh for shell directory integration.\n\nExisting destinations are never overwritten. Directory copies do not\nfollow symlinks. Moves within a filesystem are atomic; moves across\nfilesystems require copy then delete. Operations run in the foreground.\nFailures may leave partial copies: inspect the error and operation log.\n\nThis is a new implementation inspired by MDIR and LinM. It does not\nrun DOS programs or yet implement archives or FTP/SFTP.\n\nMCD: Up/Down select; Right/+ expands; Left/- collapses; Left on a\nclosed branch or . moves to parent; Enter chooses; Esc cancels.\nType to find in expanded branches; Ctrl+L/Space finds next.\nF2/F5 reloads a branch; Home/End and PgUp/PgDn navigate.\nDot-directories are included; symlinks are excluded to prevent cycles.\n\nViewer: Up/Down, PgUp/PgDn, Home/End; Esc or q closes.";
 
 fn base() -> Style {
     Style::default().fg(WHITE).bg(BLUE)
@@ -278,34 +278,49 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                         DeleteAction::Permanent => "Y/N or ←→/Tab choose · Enter accept · Esc cancel\nPermanent removal, including all directory contents.",
                     }).style(base().fg(Color::Yellow)), regions[3]);
             }
-            Modal::Tree(tree) => draw_tree(frame, tree),
-            Modal::Input { title, text, .. } => {
+            Modal::Tree { tree, purpose } => draw_tree(frame, tree, purpose),
+            Modal::Input(input) => {
                 let popup = centered(area, area.width.saturating_sub(8).min(100), 7);
                 frame.render_widget(Clear, popup);
                 let block = Block::default()
                     .borders(Borders::ALL)
                     .border_type(BorderType::Double)
-                    .title(title.as_str())
+                    .title(input.title.as_str())
                     .style(base().bg(Color::Rgb(0, 70, 110)));
                 let inner = block.inner(popup);
                 frame.render_widget(block, popup);
-                let lines = vec![
-                    Line::from(text.as_str()),
-                    Line::from(""),
-                    Line::from(Span::styled(
-                        "Enter: accept  Esc: cancel  Ctrl+U: clear",
-                        Style::default().fg(Color::Yellow),
-                    )),
-                ];
-                // Scroll horizontally so the end of a long input remains visible.
-                let width = text.chars().count();
+                let rows = Layout::vertical([
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                ])
+                .split(inner);
+                let width = Line::from(input.text.as_str()).width();
                 let scroll = width
                     .saturating_sub(inner.width.saturating_sub(1) as usize)
                     .min(u16::MAX as usize) as u16;
                 frame.render_widget(
-                    Paragraph::new(lines).style(base()).scroll((0, scroll)),
-                    inner,
+                    Paragraph::new(input.text.as_str())
+                        .style(base())
+                        .scroll((0, scroll)),
+                    rows[0],
                 );
+                frame.render_widget(
+                    Paragraph::new(input.error.as_str()).style(base().fg(Color::Yellow)),
+                    rows[1],
+                );
+                frame.render_widget(
+                    Paragraph::new("Enter: accept  Esc: cancel  Ctrl+U: clear")
+                        .style(base().fg(Color::Yellow)),
+                    rows[2],
+                );
+                if matches!(input.action, Action::Copy | Action::Move) {
+                    frame.render_widget(
+                        Paragraph::new("F10: browse directories").style(base().fg(Color::Yellow)),
+                        rows[3],
+                    );
+                }
             }
             Modal::View {
                 title,
@@ -380,7 +395,7 @@ fn size(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
 }
 
-fn draw_tree(frame: &mut Frame, tree: &crate::tree::Tree) {
+fn draw_tree(frame: &mut Frame, tree: &crate::tree::Tree, purpose: &TreePurpose) {
     let area = frame.area();
     let popup = centered(
         area,
@@ -391,7 +406,10 @@ fn draw_tree(frame: &mut Frame, tree: &crate::tree::Tree) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Double)
-        .title(" MCD · Directory tree ")
+        .title(match purpose {
+            TreePurpose::Navigate => " MCD · Directory tree ",
+            TreePurpose::Destination(_) => " MCD · Choose destination ",
+        })
         .style(base());
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
@@ -469,8 +487,13 @@ fn draw_tree(frame: &mut Frame, tree: &crate::tree::Tree) {
         sections[2],
     );
     frame.render_widget(
-        Paragraph::new(" ↑↓ select  →/+ expand  ←/− collapse  Enter choose  Esc cancel ")
-            .style(bar()),
+        Paragraph::new(match purpose {
+            TreePurpose::Navigate => {
+                " ↑↓ select  →/+ expand  ←/− collapse  Enter choose  Esc cancel "
+            }
+            TreePurpose::Destination(_) => " Enter: use directory  Esc: back to destination field ",
+        })
+        .style(bar()),
         sections[3],
     );
 }

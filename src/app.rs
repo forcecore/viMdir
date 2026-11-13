@@ -39,18 +39,29 @@ pub enum DeleteAction {
     Permanent,
 }
 
+pub struct InputDialog {
+    pub action: Action,
+    pub title: String,
+    pub text: String,
+    pub error: String,
+}
+
+pub enum TreePurpose {
+    Navigate,
+    Destination(InputDialog),
+}
+
 pub enum Modal {
     Delete {
         action: DeleteAction,
         targets: Vec<PathBuf>,
         confirm: bool,
     },
-    Tree(Tree),
-    Input {
-        action: Action,
-        title: String,
-        text: String,
+    Tree {
+        tree: Tree,
+        purpose: TreePurpose,
     },
+    Input(InputDialog),
     View {
         title: String,
         text: String,
@@ -184,11 +195,12 @@ impl App {
             Action::Select => ("Select wildcard (* and ?)", "*".into()),
             Action::Deselect => ("Deselect wildcard (* and ?)", "*".into()),
         };
-        self.modal = Some(Modal::Input {
+        self.modal = Some(Modal::Input(InputDialog {
             action,
             title: title.into(),
             text,
-        });
+            error: String::new(),
+        }));
     }
 
     fn path(&self, text: &str) -> Result<PathBuf> {
@@ -482,7 +494,52 @@ eval "$1""#;
     }
 
     fn open_tree(&mut self) -> Result<()> {
-        self.modal = Some(Modal::Tree(Tree::open(&self.cwd)?));
+        self.modal = Some(Modal::Tree {
+            tree: Tree::open(&self.cwd)?,
+            purpose: TreePurpose::Navigate,
+        });
+        Ok(())
+    }
+
+    fn destination_tree_start(&self, text: &str) -> Result<PathBuf> {
+        let mut path = self.path(text)?;
+        loop {
+            match fs::metadata(&path) {
+                Ok(meta) if meta.is_dir() => return Ok(path.canonicalize()?),
+                Ok(_) => {}
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("Read destination {}", path.display()));
+                }
+            }
+            if !path.pop() {
+                bail!("No existing parent directory for {text}");
+            }
+        }
+    }
+
+    fn open_destination_tree(&mut self, mut input: InputDialog) -> Result<()> {
+        let result = self
+            .destination_tree_start(&input.text)
+            .and_then(|path| Tree::open(&path));
+        match result {
+            Ok(tree) => {
+                self.modal = Some(Modal::Tree {
+                    tree,
+                    purpose: TreePurpose::Destination(input),
+                })
+            }
+            Err(err) => {
+                input.error = format!("[MDIR-2] {err:#}");
+                files::trace(&input.error, &self.cwd)?;
+                self.modal = Some(Modal::Input(input));
+            }
+        }
         Ok(())
     }
 
@@ -520,44 +577,68 @@ eval "$1""#;
                         confirm,
                     });
                 }
-                Modal::Tree(mut tree) => {
+                Modal::Tree {
+                    mut tree,
+                    mut purpose,
+                } => {
                     let result = tree.key(key, self.rows);
                     match result {
-                        Ok(TreeCommand::Cancel) => return Ok(()),
-                        Ok(TreeCommand::Choose(path)) => match self.navigate(path) {
-                            Ok(()) => return Ok(()),
-                            Err(err) => tree.message = format!("[MDIR-2] {err:#}"),
-                        },
+                        Ok(TreeCommand::Cancel) => {
+                            if let TreePurpose::Destination(input) = purpose {
+                                self.modal = Some(Modal::Input(input));
+                            }
+                            return Ok(());
+                        }
+                        Ok(TreeCommand::Choose(path)) => {
+                            match &mut purpose {
+                                TreePurpose::Navigate => match self.navigate(path) {
+                                    Ok(()) => return Ok(()),
+                                    Err(err) => tree.message = format!("[MDIR-2] {err:#}"),
+                                },
+                                TreePurpose::Destination(input) => {
+                                    if let Some(text) = path.to_str() {
+                                        input.text = if text.ends_with('/') {
+                                            text.into()
+                                        } else {
+                                            format!("{text}/")
+                                        };
+                                        input.error.clear();
+                                        let TreePurpose::Destination(input) = purpose else {
+                                            unreachable!()
+                                        };
+                                        self.modal = Some(Modal::Input(input));
+                                        return Ok(());
+                                    }
+                                    tree.message = "[MDIR-2] The chosen path cannot be represented as UTF-8 text".into();
+                                }
+                            }
+                        }
                         Ok(TreeCommand::Stay) => {}
                         Err(err) => tree.message = format!("[MDIR-2] {err:#}"),
                     }
                     if tree.message.starts_with("[MDIR-2]") {
                         files::trace(&tree.message, &tree.nodes[tree.cursor].path)?;
                     }
-                    self.modal = Some(Modal::Tree(tree));
+                    self.modal = Some(Modal::Tree { tree, purpose });
                 }
-                Modal::Input {
-                    action,
-                    title,
-                    mut text,
-                } => {
+                Modal::Input(mut input) => {
+                    input.error.clear();
                     match key.code {
                         K::Esc => return Ok(()),
-                        K::Enter => return self.submit(action, text, terminal),
-                        K::Backspace => {
-                            text.pop();
+                        K::Enter => return self.submit(input.action, input.text, terminal),
+                        K::F(10) if matches!(input.action, Action::Copy | Action::Move) => {
+                            return self.open_destination_tree(input);
                         }
-                        K::Char('u') if key.modifiers.contains(M::CONTROL) => text.clear(),
+                        K::Backspace => {
+                            input.text.pop();
+                        }
+                        K::Char('u') if key.modifiers.contains(M::CONTROL) => input.text.clear(),
                         K::Char(c) if !key.modifiers.intersects(M::CONTROL | M::ALT) => {
-                            text.push(c)
+                            input.text.push(c)
                         }
                         _ => {}
                     }
-                    self.modal = Some(Modal::Input {
-                        action,
-                        title,
-                        text,
-                    });
+                    self.modal = Some(Modal::Input(input));
                 }
                 Modal::View {
                     title,

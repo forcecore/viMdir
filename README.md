@@ -91,8 +91,19 @@ Unreadable or vanished branches show an error inside MCD and keep the tree open.
 
 Operations apply to marked entries, or the current entry if nothing is marked.
 Rename always applies to the current entry. Copy/move accept an existing target
-directory, or a new filename for a single entry. Existing targets are refused,
-including dangling symlinks. Directory copies preserve symlinks without following
+directory, or a new filename for a single entry.
+
+In the copy/move destination field, type a path or press **F10** to browse with
+MCD. The tree starts at the typed directory, or its nearest existing parent if
+the full path does not exist. Relative paths and `~/` use the same rules as the
+text field. Enter in the tree returns the chosen directory to the field, with a
+trailing slash so you can append a filename. You can edit the result before
+pressing Enter in the field to execute the operation. Esc in the tree returns
+to the unchanged field; another Esc cancels the copy/move. The source directory,
+marked files, and pending operation are preserved while picking a destination.
+This flow has exactly two dialog levels; F10 in the main browser still navigates.
+
+Existing targets are refused, including dangling symlinks. Directory copies preserve symlinks without following
 them. Moves use Linux's atomic no-replace rename; across filesystems, use copy,
 verify, then remove the source. Delete/F8/Alt+D move entries to the desktop trash
 using the `gio trash` executable. GIO must be installed at runtime and on `PATH`;
@@ -101,7 +112,8 @@ involved in trashing, and filenames are passed as separate arguments.
 
 Shift+Delete permanently removes entries and explicitly labels its confirmation.
 Both confirmations list affected entries and default to Cancel. Press Y (or use
-arrows/Tab) to select **Yes**, then Enter to confirm. Esc cancels; Enter on the default Cancel leaves files untouched.
+arrows/Tab) to select **Yes**, then Enter to confirm. Esc cancels; Enter on the
+default Cancel leaves files untouched.
 Removing a directory includes all of its contents. Trashed items can be recovered
 through the desktop trash or GIO's restore command; MDIR does not yet include a
 trash browser. `gio trash --list` lists trash entries.
@@ -168,7 +180,9 @@ controls and an untouched unselected file. Trash tests isolate `XDG_DATA_HOME`,
 verify payloads and original-path metadata, and inject missing/failing GIO to
 verify sources survive without permanent fallback. Directory/symlink tests check
 that contents survive and link targets remain untouched. Fixtures are disposable
-and removed afterward.
+and removed afterward. Destination-picker tests cover typed paths, nested MCD
+selection, nearest existing parents, cancellation, editing the chosen path, and
+preserving the source directory and marked set for copy/move.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.

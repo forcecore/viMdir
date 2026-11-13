@@ -516,3 +516,166 @@ fn gio_preserves_directory_payload_and_trashes_symlink_without_following_it() ->
     fs::remove_dir_all(&root)?;
     result
 }
+
+#[test]
+fn copy_move_destinations_support_typing_nested_tree_and_cancellation() -> Result<()> {
+    let fixture = std::env::temp_dir().join(format!(
+        "mdir-destination-regression-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let operations: &[(&str, &[u8])] = &[("copy", b"\x1bc"), ("move", b"\x1bm")];
+        let mut case_index = 0;
+        for (operation, shortcut) in operations {
+            for marked in [false, true] {
+                for mode in ["typed", "tree", "cancel tree", "edit chosen", "cancel both"] {
+                    if marked && mode == "edit chosen" {
+                        continue;
+                    }
+                    case_index += 1;
+                    let root = fixture.join(format!("case-{case_index}"));
+                    fs::create_dir(&root)?;
+                    fs::create_dir(root.join("home"))?;
+                    let destination = root.join("destination space 한글");
+                    let nested = destination.join("nested");
+                    fs::create_dir_all(&nested)?;
+                    for name in ["alpha.txt", "bravo.txt", "keep.txt"] {
+                        fs::write(root.join(name), name)?;
+                    }
+                    let marker = root.join("parent-cwd");
+                    let mut session = Session::launch("/bin/bash", &root, &marker)?;
+                    session.terminal.write_all(b"alpha")?;
+                    if marked {
+                        session.terminal.write_all(b"  ")?;
+                    }
+                    let start = session.output.len();
+                    session.terminal.write_all(shortcut)?;
+                    session.wait_for(start, b"browse")?;
+                    session.terminal.write_all(b"\x15")?;
+                    let initial = match mode {
+                        "tree" | "edit chosen" => destination.join("missing/new-file"),
+                        "cancel tree" if !marked => destination.join("cancel-kept.txt"),
+                        _ => destination.clone(),
+                    };
+                    session
+                        .terminal
+                        .write_all(initial.to_str().unwrap().as_bytes())?;
+                    let final_destination = if mode == "typed" {
+                        destination.clone()
+                    } else {
+                        let start = session.output.len();
+                        session.terminal.write_all(b"\x1b[21~")?;
+                        session.wait_for(start, b"destination")?;
+                        // The tree must start at the typed path's nearest existing directory.
+                        // That directory is already expanded; Right selects its nested child.
+                        session.terminal.write_all(b"\x1b[C")?;
+                        let start = session.output.len();
+                        session.terminal.write_all(
+                            if mode == "cancel tree" || mode == "cancel both" {
+                                b"\x1b"
+                            } else {
+                                b"\r"
+                            },
+                        )?;
+                        session.wait_for(start, b"browse")?;
+                        if mode == "cancel tree" && !marked {
+                            destination.join("cancel-kept.txt")
+                        } else if mode == "cancel tree" || mode == "cancel both" {
+                            destination.clone()
+                        } else if mode == "edit chosen" {
+                            session.terminal.write_all(b"renamed.txt")?;
+                            nested.join("renamed.txt")
+                        } else {
+                            nested.clone()
+                        }
+                    };
+                    // Neither choosing a tree node nor cancelling that chooser may run the operation.
+                    ensure!(
+                        fs::read(root.join("alpha.txt"))? == b"alpha.txt",
+                        "Source changed before final Enter"
+                    );
+                    ensure!(
+                        fs::read(root.join("bravo.txt"))? == b"bravo.txt",
+                        "Marked source changed before final Enter"
+                    );
+                    ensure!(
+                        fs::read_dir(&nested)?.next().is_none(),
+                        "Tree selection performed the operation prematurely"
+                    );
+                    let start = session.output.len();
+                    if mode == "cancel both" {
+                        session.terminal.write_all(b"\x1b")?;
+                        thread::sleep(Duration::from_millis(100));
+                        session.pump()?;
+                    } else {
+                        session.terminal.write_all(b"\r")?;
+                        session.wait_for(start, b"Done")?;
+                    }
+                    session.finish()?;
+                    eprintln!(
+                        "Checking {operation}, marked={marked}, {mode}: {}",
+                        root.display()
+                    );
+                    ensure!(
+                        fs::read(&marker)? == format!("{}\n", root.display()).as_bytes(),
+                        "Destination picker changed source/shell cwd"
+                    );
+                    ensure!(
+                        fs::read(root.join("keep.txt"))? == b"keep.txt",
+                        "Unselected file modified"
+                    );
+                    if mode == "cancel both" {
+                        ensure!(
+                            fs::read(root.join("alpha.txt"))? == b"alpha.txt",
+                            "Cancelled operation removed source"
+                        );
+                        ensure!(
+                            fs::read(root.join("bravo.txt"))? == b"bravo.txt",
+                            "Cancelled operation changed another source"
+                        );
+                        ensure!(
+                            fs::read_dir(&destination)?.count() == 1,
+                            "Cancelled operation wrote destination"
+                        );
+                        continue;
+                    }
+                    let single_target =
+                        matches!(mode, "edit chosen") || (mode == "cancel tree" && !marked);
+                    let target_alpha = if single_target {
+                        final_destination.clone()
+                    } else {
+                        final_destination.join("alpha.txt")
+                    };
+                    ensure!(
+                        fs::read(&target_alpha)? == b"alpha.txt",
+                        "Wrong destination or payload: {operation}, {mode}"
+                    );
+                    ensure!(
+                        root.join("alpha.txt").try_exists()? == (*operation == "copy"),
+                        "Wrong source handling: {operation}"
+                    );
+                    if marked {
+                        ensure!(
+                            fs::read(final_destination.join("bravo.txt"))? == b"bravo.txt",
+                            "Marked set lost while choosing destination"
+                        );
+                        ensure!(
+                            root.join("bravo.txt").try_exists()? == (*operation == "copy"),
+                            "Wrong marked source handling"
+                        );
+                    } else {
+                        ensure!(
+                            fs::read(root.join("bravo.txt"))? == b"bravo.txt",
+                            "Unmarked source modified"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(&fixture)?;
+    result
+}
