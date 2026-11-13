@@ -719,7 +719,7 @@ pub fn run() -> Result<()> {
         let Err(err) = app.key(key, &mut terminal) else {
             continue;
         };
-        app.status = format!("ERROR: {err:#}");
+        app.status = format!("[MDIR-1] Operation failed: {err:#}");
         files::trace(&app.status, &app.cwd)?;
         // A failed mutation may leave partial work. Show the real directory state.
         if let Err(refresh_err) = app.refresh() {

@@ -5,7 +5,7 @@ use std::{
     io::{Read, Write},
     os::unix::{
         ffi::OsStrExt,
-        fs::{symlink, MetadataExt, PermissionsExt},
+        fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
     sync::Mutex,
@@ -16,13 +16,17 @@ static LOG: Mutex<Option<File>> = Mutex::new(None);
 
 pub fn init_log() -> Result<PathBuf> {
     let path = std::env::temp_dir().join(format!(
-        "mdir-{}-{}.log",
+        "mdir-{}-{}-{}.log",
         unsafe { libc::getuid() },
-        std::process::id()
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)?
+            .as_nanos()
     ));
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(0o600)
         .open(&path)?;
     *LOG.lock().unwrap() = Some(file);
     trace("WRITE log", &path)?;
@@ -201,7 +205,14 @@ pub fn validate_target(source: &Path, target: &Path) -> Result<()> {
 pub fn preview(path: &Path) -> Result<String> {
     const LIMIT_BYTES: u64 = 2 * 1024 * 1024;
     trace("READ viewer", path)?;
-    let file = File::open(path)?;
+    if !fs::metadata(path)?.is_file() {
+        bail!("Viewer supports regular files only");
+    }
+    // Nonblocking open prevents a regular-file → FIFO race from hanging the UI.
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
     if !file.metadata()?.is_file() {
         bail!("Viewer supports regular files only");
     }
