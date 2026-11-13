@@ -96,7 +96,17 @@ enum SearchDirection {
     Backward,
 }
 
+enum MoveAuthorization {
+    AtomicOnly,
+    CopyAndRemoveAllowed,
+}
+
 pub enum Modal {
+    CrossFilesystemMove {
+        plan: Vec<(PathBuf, PathBuf)>,
+        input: InputDialog,
+        confirm: bool,
+    },
     DirectoryPicker(DirectoryPicker),
     Search {
         original_search: String,
@@ -275,7 +285,9 @@ impl App {
         Ok(self.cwd.join(text))
     }
 
-    fn submit(&mut self, action: Action, text: String, terminal: &mut Screen) -> Result<()> {
+    fn submit(&mut self, input: InputDialog, terminal: &mut Screen) -> Result<()> {
+        let action = input.action;
+        let text = input.text.clone();
         if text.is_empty() {
             bail!("Input cannot be empty");
         }
@@ -329,11 +341,26 @@ impl App {
                 for (src, dst) in &plan {
                     files::validate_target(src, dst)?;
                 }
+                if matches!(action, Action::Move) {
+                    let mut crosses_filesystems = false;
+                    for (src, dst) in &plan {
+                        crosses_filesystems |= files::crosses_filesystems(src, dst)?;
+                    }
+                    if crosses_filesystems {
+                        self.modal = Some(Modal::CrossFilesystemMove {
+                            plan,
+                            input,
+                            confirm: false,
+                        });
+                        return Ok(());
+                    }
+                    return self.move_plan(plan, input, MoveAuthorization::AtomicOnly);
+                }
                 for (src, dst) in plan {
                     let result = if matches!(action, Action::Copy) {
                         files::copy(&src, &dst)
                     } else {
-                        files::move_entry(&src, &dst)
+                        files::rename_entry(&src, &dst)
                     };
                     result.with_context(|| {
                         format!(
@@ -343,6 +370,58 @@ impl App {
                         )
                     })?;
                 }
+            }
+        }
+        self.selected.clear();
+        self.refresh()?;
+        self.status = "Done".into();
+        Ok(())
+    }
+
+    fn move_plan(
+        &mut self,
+        plan: Vec<(PathBuf, PathBuf)>,
+        input: InputDialog,
+        authorization: MoveAuthorization,
+    ) -> Result<()> {
+        // Revalidate the whole remaining batch after a confirmation, before changing anything.
+        for (source, target) in &plan {
+            files::validate_target(source, target)?;
+        }
+        for (index, (source, target)) in plan.iter().enumerate() {
+            let outcome = files::move_entry(source, target).with_context(|| {
+                format!(
+                    "Move {} → {} (earlier entries may already have moved)",
+                    source.display(),
+                    target.display()
+                )
+            })?;
+            match outcome {
+                files::MoveOutcome::Moved => {}
+                files::MoveOutcome::CrossFilesystem => match authorization {
+                    MoveAuthorization::AtomicOnly => {
+                        // Device IDs cannot identify every kernel rename boundary.
+                        // EXDEV still requires consent before any copy is attempted.
+                        let remaining = plan[index..].to_vec();
+                        self.pending = remaining.iter().map(|(source, _)| source.clone()).collect();
+                        self.refresh()?;
+                        self.modal = Some(Modal::CrossFilesystemMove {
+                            plan: remaining,
+                            input,
+                            confirm: false,
+                        });
+                        return Ok(());
+                    }
+                    MoveAuthorization::CopyAndRemoveAllowed => {
+                        files::copy_then_remove(source, target).with_context(|| {
+                            format!(
+                                "Move {} → {} (partial work may remain; see log)",
+                                source.display(),
+                                target.display()
+                            )
+                        })?
+                    }
+                },
             }
         }
         self.selected.clear();
@@ -649,7 +728,7 @@ eval "$1""#;
             },
             Some(Modal::Tree { tree, .. }) if tree.searching() => "TREE SEARCH",
             Some(Modal::Tree { .. }) => "TREE",
-            Some(Modal::Delete { .. }) => "CONFIRM",
+            Some(Modal::Delete { .. } | Modal::CrossFilesystemMove { .. }) => "CONFIRM",
             Some(Modal::View { .. }) => "VIEW",
             Some(Modal::Menu { .. }) => "MENU",
             None if self.visual.is_some() => "VISUAL",
@@ -732,6 +811,44 @@ eval "$1""#;
         }
         if let Some(modal) = self.modal.take() {
             match modal {
+                Modal::CrossFilesystemMove {
+                    plan,
+                    input,
+                    mut confirm,
+                } => {
+                    match key.code {
+                        K::Esc => {
+                            files::trace("CROSS-FS move cancelled", &self.cwd)?;
+                            self.modal = Some(Modal::Input(input));
+                            return Ok(());
+                        }
+                        K::Enter => {
+                            if confirm {
+                                files::trace(
+                                    &format!("CROSS-FS move approved: {} entries", plan.len()),
+                                    &self.cwd,
+                                )?;
+                                return self.move_plan(
+                                    plan,
+                                    input,
+                                    MoveAuthorization::CopyAndRemoveAllowed,
+                                );
+                            }
+                            files::trace("CROSS-FS move cancelled", &self.cwd)?;
+                            self.modal = Some(Modal::Input(input));
+                            return Ok(());
+                        }
+                        K::Left | K::Right | K::Tab | K::BackTab => confirm = !confirm,
+                        K::Char('y' | 'Y') => confirm = true,
+                        K::Char('n' | 'N') => confirm = false,
+                        _ => {}
+                    }
+                    self.modal = Some(Modal::CrossFilesystemMove {
+                        plan,
+                        input,
+                        confirm,
+                    });
+                }
                 Modal::DirectoryPicker(mut picker) => {
                     let result = picker.key(key, terminal);
                     match result {
@@ -869,7 +986,7 @@ eval "$1""#;
                     input.error.clear();
                     match key.code {
                         K::Esc => return Ok(()),
-                        K::Enter => return self.submit(input.action, input.text, terminal),
+                        K::Enter => return self.submit(input, terminal),
                         K::F(9) if matches!(input.action, Action::Copy | Action::Move) => {
                             return self.open_destination_browser(input);
                         }

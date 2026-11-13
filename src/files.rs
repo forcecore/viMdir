@@ -146,7 +146,12 @@ pub fn copy(source: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn move_entry(source: &Path, target: &Path) -> Result<()> {
+pub enum MoveOutcome {
+    Moved,
+    CrossFilesystem,
+}
+
+pub fn move_entry(source: &Path, target: &Path) -> Result<MoveOutcome> {
     trace("MOVE source", source)?;
     trace("WRITE move target", target)?;
     let src = CString::new(source.as_os_str().as_bytes())?;
@@ -161,10 +166,66 @@ pub fn move_entry(source: &Path, target: &Path) -> Result<()> {
             libc::RENAME_NOREPLACE,
         )
     };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error())
-            .context("Move failed (cross-filesystem moves require copy then delete)");
+    if rc == 0 {
+        return Ok(MoveOutcome::Moved);
     }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::EXDEV) {
+        return Ok(MoveOutcome::CrossFilesystem);
+    }
+    Err(error).context("Atomic move failed")
+}
+
+pub fn rename_entry(source: &Path, target: &Path) -> Result<()> {
+    match move_entry(source, target)? {
+        MoveOutcome::Moved => Ok(()),
+        MoveOutcome::CrossFilesystem => {
+            bail!("Rename crosses filesystems; use Move to confirm a copy-then-remove operation")
+        }
+    }
+}
+
+pub fn crosses_filesystems(source: &Path, target: &Path) -> Result<bool> {
+    let parent = target
+        .parent()
+        .context("Destination needs a parent directory")?;
+    trace("READ move source metadata", source)?;
+    trace("READ move destination directory metadata", parent)?;
+    Ok(fs::symlink_metadata(source)?.dev() != fs::metadata(parent)?.dev())
+}
+
+pub fn copy_then_remove(source: &Path, target: &Path) -> Result<()> {
+    trace("COPY-MOVE start", source)?;
+    copy(source, target)
+        .context("[MDIR-5] Cross-filesystem copy failed; source was not removed")?;
+    sync_copied_entry(target)
+        .context("[MDIR-5] Could not synchronize copied data; source was not removed")?;
+    let parent = target
+        .parent()
+        .context("Destination needs a parent directory")?;
+    trace("SYNC move destination directory", parent)?;
+    File::open(parent)
+        .and_then(|file| file.sync_all())
+        .context("[MDIR-5] Could not synchronize destination directory; source was not removed")?;
+    trace("COPY-MOVE copy complete", target)?;
+    remove(source)
+        .context("[MDIR-5] Copy completed but source cleanup failed; inspect both locations")?;
+    trace("COPY-MOVE complete", target)?;
+    Ok(())
+}
+
+fn sync_copied_entry(path: &Path) -> Result<()> {
+    trace("SYNC copied entry", path)?;
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_symlink() {
+        return Ok(());
+    }
+    if metadata.is_dir() {
+        for entry in fs::read_dir(path)? {
+            sync_copied_entry(&entry?.path())?;
+        }
+    }
+    File::open(path)?.sync_all()?;
     Ok(())
 }
 

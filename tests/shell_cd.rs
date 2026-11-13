@@ -1389,3 +1389,308 @@ fn f9_browser_shows_files_but_disables_file_actions() -> Result<()> {
     fs::remove_dir_all(&root)?;
     result
 }
+
+fn cross_fs_fixture() -> Result<(PathBuf, PathBuf)> {
+    use std::os::unix::fs::MetadataExt;
+    let stamp = format!(
+        "{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    );
+    let source = std::env::temp_dir().join(format!("mdir-cross-source-{stamp}"));
+    let target_base = std::env::var_os("MDIR_CROSS_FS_TEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
+    eprintln!(
+        "Preparing cross-FS test directory {}",
+        target_base.display()
+    );
+    fs::create_dir_all(&target_base)?;
+    let target = target_base.join(format!("mdir-cross-target-{stamp}"));
+    fs::create_dir(&source)?;
+    fs::create_dir(&target)?;
+    if fs::metadata(&source)?.dev() == fs::metadata(&target)?.dev() {
+        fs::remove_dir(&source)?;
+        fs::remove_dir(&target)?;
+        bail!(
+            "Cross-FS test requires distinct filesystems; set MDIR_CROSS_FS_TEST_DIR to a writable directory on another filesystem"
+        );
+    }
+    Ok((source, target))
+}
+
+#[test]
+fn cross_filesystem_move_requires_confirmation_before_copying() -> Result<()> {
+    let (sources, destinations) = cross_fs_fixture()?;
+    let result = (|| -> Result<()> {
+        for choice in ["Yes", "default Cancel", "Esc"] {
+            let source = sources.join(choice);
+            fs::create_dir(&source)?;
+            fs::create_dir(source.join("home"))?;
+            let destination = destinations.join(choice);
+            fs::create_dir(&destination)?;
+            fs::write(source.join("alpha.txt"), b"cross filesystem payload")?;
+            fs::write(source.join("keep.txt"), b"unselected control")?;
+            let mut session = Session::launch("/bin/bash", &source, &source.join("parent-cwd"))?;
+            let start = session.output.len();
+            session.terminal.write_all(b"/alpha\rm")?;
+            session.wait_for(start, b"[INPUT]")?;
+            session.terminal.write_all(b"\x15")?;
+            session
+                .terminal
+                .write_all(destination.to_str().unwrap().as_bytes())?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\r")?;
+            session.wait_for(start, b"may take a long time")?;
+            eprintln!(
+                "Reading source and destination before cross-FS confirmation: {} → {}",
+                source.display(),
+                destination.display()
+            );
+            ensure!(
+                fs::read(source.join("alpha.txt"))? == b"cross filesystem payload",
+                "Source changed before confirmation"
+            );
+            ensure!(
+                fs::read_dir(&destination)?.next().is_none(),
+                "Copy started before confirmation"
+            );
+            let start = session.output.len();
+            session.terminal.write_all(match choice {
+                "Yes" => b"y\r",
+                "default Cancel" => b"\r",
+                _ => b"\x1b",
+            })?;
+            if choice == "Yes" {
+                session.wait_for(start, b"Done")?;
+            } else {
+                session.wait_for(start, b"[INPUT]")?;
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b")?;
+                session.wait_for(start, b"[NORMAL]")?;
+            }
+            session.finish()?;
+            ensure!(
+                fs::read(source.join("keep.txt"))? == b"unselected control",
+                "Unselected source modified"
+            );
+            if choice == "Yes" {
+                ensure!(
+                    fs::read(destination.join("alpha.txt"))? == b"cross filesystem payload",
+                    "Destination payload lost"
+                );
+                ensure!(
+                    !source.join("alpha.txt").try_exists()?,
+                    "Confirmed move did not remove source"
+                );
+            } else {
+                ensure!(
+                    fs::read(source.join("alpha.txt"))? == b"cross filesystem payload",
+                    "Cancel removed source"
+                );
+                ensure!(
+                    fs::read_dir(&destination)?.next().is_none(),
+                    "Cancel wrote destination"
+                );
+            }
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(sources)?;
+    fs::remove_dir_all(destinations)?;
+    result
+}
+
+#[test]
+fn cross_filesystem_batch_moves_files_directories_and_symlinks() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let (sources, destinations) = cross_fs_fixture()?;
+    let result = (|| -> Result<()> {
+        for mode in ["confirmed", "cancel and retry locally"] {
+            let source = sources.join(mode);
+            fs::create_dir(&source)?;
+            fs::create_dir(source.join("home"))?;
+            let destination = destinations.join(mode);
+            fs::create_dir(&destination)?;
+            fs::create_dir_all(source.join("bravo-dir/nested"))?;
+            fs::write(source.join("bravo-dir/nested/data"), b"directory payload")?;
+            let png_name = "vooy초대코드.png";
+            let png_payload = b"\x89PNG\r\n\x1a\n\0\x01\xff";
+            fs::write(source.join(png_name), png_payload)?;
+            fs::write(
+                source.join("keep.txt"),
+                b"symlink target and unselected control",
+            )?;
+            symlink(source.join("keep.txt"), source.join("link"))?;
+            let local = source.join("local-destination");
+            fs::create_dir(&local)?;
+            let mut session = Session::launch("/bin/bash", &source, &source.join("parent-cwd"))?;
+            let start = session.output.len();
+            session.terminal.write_all(b"/vooy\r /bravo\r /link\r m")?;
+            session.wait_for(start, b"[INPUT]")?;
+            session.terminal.write_all(b"\x15")?;
+            session
+                .terminal
+                .write_all(destination.to_str().unwrap().as_bytes())?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\r")?;
+            session.wait_for(start, b"may take a long time")?;
+            ensure!(
+                fs::read_dir(&destination)?.next().is_none(),
+                "Cross-FS batch started before consent"
+            );
+            ensure!(
+                fs::read(source.join(png_name))? == png_payload,
+                "Source removed before consent"
+            );
+            ensure!(
+                source.join("bravo-dir/nested/data").try_exists()?
+                    && source.join("link").symlink_metadata()?.is_symlink(),
+                "Batch modified before consent"
+            );
+            let expected = if mode == "confirmed" {
+                let start = session.output.len();
+                session.terminal.write_all(b"y\r")?;
+                session.wait_for(start, b"Done")?;
+                destination.clone()
+            } else {
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b")?;
+                session.wait_for(start, b"[INPUT]")?;
+                ensure!(
+                    fs::read_dir(&destination)?.next().is_none(),
+                    "Cancel copied data"
+                );
+                session.terminal.write_all(b"\x15")?;
+                session
+                    .terminal
+                    .write_all(local.to_str().unwrap().as_bytes())?;
+                let start = session.output.len();
+                session.terminal.write_all(b"\r")?;
+                session.wait_for(start, b"Done")?;
+                local.clone()
+            };
+            session.finish()?;
+            eprintln!("Reading batch outputs for {mode}: {}", expected.display());
+            ensure!(
+                fs::read(expected.join(png_name))? == png_payload,
+                "Unicode/binary payload lost"
+            );
+            ensure!(
+                fs::read(expected.join("bravo-dir/nested/data"))? == b"directory payload",
+                "Directory payload lost"
+            );
+            ensure!(
+                fs::read_link(expected.join("link"))? == source.join("keep.txt"),
+                "Symlink was followed or altered"
+            );
+            ensure!(
+                fs::read(source.join("keep.txt"))? == b"symlink target and unselected control",
+                "Symlink target/control modified"
+            );
+            for name in [png_name, "bravo-dir", "link"] {
+                ensure!(
+                    source.join(name).symlink_metadata().is_err(),
+                    "Moved source {name} remains"
+                );
+            }
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(sources)?;
+    fs::remove_dir_all(destinations)?;
+    result
+}
+
+#[test]
+fn cross_filesystem_copy_failure_or_collision_preserves_sources() -> Result<()> {
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, fs::FileTypeExt},
+    };
+    let (sources, destinations) = cross_fs_fixture()?;
+    let result = (|| -> Result<()> {
+        for failure in ["unsupported special file", "destination appeared"] {
+            let source = sources.join(failure);
+            fs::create_dir(&source)?;
+            fs::create_dir(source.join("home"))?;
+            let destination = destinations.join(failure);
+            fs::create_dir(&destination)?;
+            let name = if failure == "unsupported special file" {
+                fs::create_dir(source.join("alpha-dir"))?;
+                fs::write(
+                    source.join("alpha-dir/good.txt"),
+                    b"must survive failed copy",
+                )?;
+                let special = CString::new(source.join("alpha-dir/fifo").as_os_str().as_bytes())?;
+                ensure!(
+                    unsafe { libc::mkfifo(special.as_ptr(), 0o600) } == 0,
+                    "Create FIFO failed"
+                );
+                "alpha-dir"
+            } else {
+                fs::write(source.join("alpha.txt"), b"original source")?;
+                "alpha.txt"
+            };
+            let mut session = Session::launch("/bin/bash", &source, &source.join("parent-cwd"))?;
+            let start = session.output.len();
+            session.terminal.write_all(b"/alpha\rm")?;
+            session.wait_for(start, b"[INPUT]")?;
+            session.terminal.write_all(b"\x15")?;
+            session
+                .terminal
+                .write_all(destination.to_str().unwrap().as_bytes())?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\r")?;
+            session.wait_for(start, b"may take a long time")?;
+            if failure == "destination appeared" {
+                fs::write(destination.join(name), b"existing destination control")?;
+            }
+            let start = session.output.len();
+            session.terminal.write_all(b"y\r")?;
+            session.wait_for(
+                start,
+                if failure == "unsupported special file" {
+                    b"[MDIR-5]"
+                } else {
+                    b"Destination already exists"
+                },
+            )?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b")?;
+            session.wait_for(start, b"[NORMAL]")?;
+            session.finish()?;
+            eprintln!(
+                "Reading preserved source after {failure}: {}",
+                source.display()
+            );
+            if failure == "unsupported special file" {
+                ensure!(
+                    fs::read(source.join("alpha-dir/good.txt"))? == b"must survive failed copy",
+                    "Copy failure removed source contents"
+                );
+                ensure!(
+                    source
+                        .join("alpha-dir/fifo")
+                        .symlink_metadata()?
+                        .file_type()
+                        .is_fifo(),
+                    "Copy failure removed special source"
+                );
+            } else {
+                ensure!(
+                    fs::read(source.join(name))? == b"original source",
+                    "Collision removed source"
+                );
+                ensure!(
+                    fs::read(destination.join(name))? == b"existing destination control",
+                    "Collision overwrote destination"
+                );
+            }
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(sources)?;
+    fs::remove_dir_all(destinations)?;
+    result
+}

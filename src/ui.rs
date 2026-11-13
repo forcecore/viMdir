@@ -106,7 +106,9 @@ VIEWER
 * Source shell/mdir.sh for parent-shell directory integration.
 Existing destinations are never overwritten. Trash uses GIO and never
 falls back to permanent deletion. Copy/move failures can leave partial
-work; inspect the error and operation log. Archives, FTP/SFTP, and DOS
+work; inspect the error and operation log. Cross-filesystem moves ask
+before copying and removing sources; Y then Enter approves, Esc cancels.
+Archives, FTP/SFTP, and DOS
 execution are not implemented. F11 has no binding.";
 
 fn base() -> Style {
@@ -204,6 +206,93 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
     if let Some(modal) = &mut app.modal {
         match modal {
+            Modal::CrossFilesystemMove {
+                plan,
+                input,
+                confirm,
+            } => {
+                let popup = centered(
+                    area,
+                    area.width.saturating_sub(4).min(100),
+                    area.height.saturating_sub(2).min(16),
+                );
+                frame.render_widget(Clear, popup);
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Double)
+                    .title(" Cross-filesystem move ")
+                    .style(base());
+                let inner = block.inner(popup);
+                frame.render_widget(block, popup);
+                let sections = Layout::vertical([
+                    Constraint::Length(2),
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                ])
+                .split(inner);
+                frame.render_widget(Paragraph::new("Copy across filesystems, then remove the sources.\nThis may take a long time.").style(base().fg(Color::Yellow)), sections[0]);
+                frame.render_widget(
+                    Paragraph::new(format!("Destination: {}", input.text)).style(base()),
+                    sections[1],
+                );
+                let visible = sections[2].height as usize;
+                let count = if plan.len() > visible {
+                    visible.saturating_sub(1)
+                } else {
+                    plan.len()
+                };
+                let mut names: Vec<_> = plan
+                    .iter()
+                    .take(count)
+                    .map(|(source, target)| {
+                        Line::from(format!(
+                            "{} → {}",
+                            source
+                                .file_name()
+                                .unwrap_or(source.as_os_str())
+                                .to_string_lossy(),
+                            target
+                                .file_name()
+                                .unwrap_or(target.as_os_str())
+                                .to_string_lossy()
+                        ))
+                    })
+                    .collect();
+                if count < plan.len() {
+                    names.push(Line::from(format!(
+                        "… and {} more entries",
+                        plan.len() - count
+                    )));
+                }
+                frame.render_widget(Paragraph::new(names).style(base()), sections[2]);
+                let buttons = Line::from(vec![
+                    Span::styled(
+                        "[Yes, move]",
+                        if *confirm {
+                            bar().add_modifier(Modifier::BOLD)
+                        } else {
+                            base()
+                        },
+                    ),
+                    Span::raw(" "),
+                    Span::styled(
+                        "[Cancel]",
+                        if *confirm {
+                            base()
+                        } else {
+                            bar().add_modifier(Modifier::BOLD)
+                        },
+                    ),
+                ]);
+                frame.render_widget(Paragraph::new(buttons).style(base()), sections[3]);
+                frame.render_widget(
+                    Paragraph::new("Y/N choose · Enter accept · Esc cancel")
+                        .style(base().fg(Color::Yellow)),
+                    sections[4],
+                );
+            }
             Modal::DirectoryPicker(picker) => draw_directory_picker(frame, picker),
             Modal::Search { .. } => {}
             Modal::Delete {

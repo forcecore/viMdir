@@ -152,9 +152,28 @@ directory, marked files, and pending operation stay intact while choosing.
 This flow has two dialog levels; F9 in the main browser remains file information,
 and F10 there remains directory-tree navigation.
 
-Existing targets are refused, including dangling symlinks. Directory copies preserve symlinks without following
-them. Moves use Linux's atomic no-replace rename; across filesystems, use copy,
-verify, then remove the source. `d`/Delete/F8/Alt+D move entries to the desktop trash
+Existing targets are refused, including dangling symlinks. Directory copies
+preserve symlinks without following them. Same-filesystem moves use Linux's
+atomic no-replace rename without an extra prompt.
+
+Cross-filesystem moves show a **Cross-filesystem move** confirmation explaining
+that copying and removing the sources may take a long time. Cancel is the
+default. Press Y then Enter to proceed; Esc or Enter on Cancel returns to the
+unchanged destination field. Known cross-filesystem batches are detected before
+any entry moves. If the kernel later reports an unexpected cross-device boundary,
+MDIR still asks before copying the remaining entries.
+
+After approval, each cross-filesystem entry is copied, the destination data and
+directory are synchronized, and only then is its source removed. File contents
+are streamed; whole files are not loaded into memory. A copy/synchronization
+failure preserves that source and may leave a partial destination. Earlier
+entries may already have completed, and a source-cleanup failure can leave data
+at both locations. Inspect the dialog/log and both paths; MDIR does not overwrite
+or automatically roll back partial work. Cross-filesystem moves use the same
+permission/metadata rules as copy, described below. Rename (`r`) remains an atomic
+rename; use Move (`m`) to authorize a cross-filesystem transfer.
+
+`d`/Delete/F8/Alt+D move entries to the desktop trash
 using the `gio trash` executable. GIO must be installed at runtime and on `PATH`;
 no GTK/GIO library or extra dependency is needed to build MDIR. There is no shell
 involved in trashing, and filenames are passed as separate arguments.
@@ -211,6 +230,12 @@ or could not put its path into the text field. Inspect the named path and
 permissions. The browser or destination field remains open so you can correct
 it or cancel; the pending copy/move is preserved.
 
+`[MDIR-5]` means a cross-filesystem move failed while copying, synchronizing,
+or cleaning up its source. A copy/sync error leaves that source intact; inspect
+and remove any partial destination before retrying. For a cleanup error, the
+copy completed: inspect both paths before deciding which remaining source
+entries to remove. Earlier entries in the batch may already have moved.
+
 This version implements local browsing, MCD, and file management. Archive
 browsing, FTP/SFTP, DOS execution, configurable program keys, and persistent
 settings are not implemented.
@@ -243,6 +268,15 @@ F9 chooser tests cover copy/move, marked files, hidden directories, history,
 selection/cancellation buttons, editing the chosen path, and blocked file actions.
 A test-only terminal parser checks rendered screen text across incremental redraws;
 it does not add a runtime dependency to the installed binary.
+
+Cross-filesystem move tests use actual distinct filesystems and fail if the check
+would be vacuous. Sources default to the system temporary directory and targets
+to this repository's `target/`. If both are on the same filesystem, set
+`MDIR_CROSS_FS_TEST_DIR` to a writable directory on a different filesystem before
+running `cargo test`. The tests verify pre-copy confirmation, cancellation,
+Unicode/binary payloads, directories, symlinks, cancelled-batch retry, copy
+failure, destination collisions, and source preservation. Fixtures are removed
+afterward.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.
