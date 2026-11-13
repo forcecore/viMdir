@@ -61,7 +61,7 @@ FILES AND COMMANDS
   !                   Run shell command; final cwd returns to vimdir
   :                   vimdir commands: cd [PATH], mkdir NAME, q
   q / Ctrl+Q / Alt+X  Exit to shell in this directory*
-  . / Alt+Z           Toggle hidden files
+  . / Ctrl+H / Alt+Z  Toggle hidden files
   Alt+1..6            Number of columns
   Alt+N/E/S/T         Sort by name/extension/size/modified
   Alt+-              Reverse sort
@@ -83,7 +83,7 @@ INPUT
                       Esc in MCD returns to the unchanged field
 
 DESTINATION BROWSER (F9 in Copy/Move)
-  Uses Normal-mode navigation, / search, n/N, . hidden, H/L history
+  Uses Normal-mode navigation, / search, n/N, . / Ctrl+H hidden, H/L history
   Enter               Open highlighted folder; files never open
   F9                  Fill destination field with current directory
   Tab / Shift+Tab     Focus Use directory / Cancel / file list

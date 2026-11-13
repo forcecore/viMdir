@@ -63,7 +63,7 @@ Typing in a dialog, command, shell input, or Search mode enters text normally.
 | `r` / F2 / Alt+R | Rename current entry |
 | `d` / Delete / F8 / Alt+D | Move current/marked entries to trash |
 | `D` / Shift+Delete | Permanently delete with explicit confirmation |
-| `.` / Alt+Z | Toggle hidden files |
+| `.` / Ctrl+H / Alt+Z | Toggle hidden files |
 | `!` | Run a shell command in the displayed directory |
 | `:` | vimdir command input: `cd`, `mkdir`, `q` only |
 | `q` / Ctrl+Q / Alt+X | Exit to shell |
@@ -164,7 +164,7 @@ Relative paths and `~/` use the same rules as the text field.
 
 The F9 browser shows files and folders using the main browser's columns and
 navigation. `hjkl`/arrows, `gg/G`, half-page/page movement, Backspace, home/root,
-`H/L` history, case-insensitive `/` search with `n/N`, and `.` for hidden files
+`H/L` history, case-insensitive `/` search with `n/N`, and `.`/Ctrl+H for hidden files
 work there. Hidden-file, sorting, and column settings start from the main
 browser; changes inside the chooser do not affect the source browser.
 

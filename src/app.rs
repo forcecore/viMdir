@@ -1295,6 +1295,10 @@ eval "$1""#;
                     self.find_match(SearchDirection::Forward);
                     self.update_visual_selection();
                 }
+                K::Char('h') => {
+                    self.hidden = !self.hidden;
+                    self.refresh()?;
+                }
                 K::Char('r') => self.refresh()?,
                 _ => {}
             }
@@ -1526,7 +1530,7 @@ impl DirectoryPicker {
             _ => {}
         }
         let allowed = if key.modifiers.contains(M::CONTROL) && !key.modifiers.contains(M::ALT) {
-            matches!(key.code, K::Char('d' | 'u' | 'l'))
+            matches!(key.code, K::Char('d' | 'u' | 'l' | 'h'))
         } else if key.modifiers.contains(M::ALT) && !key.modifiers.contains(M::CONTROL) {
             matches!(key.code, K::Char('z' | 'Z' | '1'..='6'))
         } else if !key.modifiers.intersects(M::ALT | M::CONTROL) {
