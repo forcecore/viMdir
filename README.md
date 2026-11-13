@@ -1,7 +1,7 @@
 # mdir · Rust edition
 
 A Linux terminal file manager inspired by MDIR III: a blue screen, one directory
-spread across columns, type-to-find, and Alt-key file commands. Written from
+spread across columns, Vim-style modes, and keyboard file commands. Written from
 scratch in Rust; `dos/` and `linm/` are references, not build dependencies.
 
 ## Run — and return your shell to the directory you browsed
@@ -32,40 +32,69 @@ it as a child script cannot change the invoking shell's directory.
 The executable also works directly as `mdir [DIRECTORY]`, but only the shell
 function can change the parent shell's directory. `mdir --help` lists CLI options.
 
-## Keys
+## Modes and keys
 
-| Key | Action |
+The header shows **NORMAL**, **VISUAL**, **SEARCH**, **COMMAND**, **SHELL**, or the
+active dialog. Letters are actions in Normal mode; use `/` to search filenames.
+Typing in a dialog, command, shell input, or Search mode enters text normally.
+
+| Key | Normal-mode action |
 | --- | --- |
-| Arrows, PgUp/PgDn, Home/End | Navigate entries and columns |
+| `hjkl` / arrows | Move entries; `h/l` move between file columns |
 | Enter / Tab | Enter directory or view file |
-| `.` / Backspace | Parent directory (Backspace edits active search) |
-| `\`, `~` | Root, home |
-| F10 | MCD directory tree |
-| F11 | Change directory by path |
-| Alt+Left / Alt+Right | Directory history |
-| Type a filename, Ctrl+L | Prefix search, next match |
-| Space | Mark/unmark and advance |
-| Alt+U / Ctrl+A, `*` | Select all/clear, invert |
-| `+` / `-` | Select/deselect by wildcard |
-| Alt+C / Insert | Copy |
-| Alt+M / F6 | Move |
-| Alt+R / F2 | Rename current entry |
-| F7 | Create directory |
-| Alt+D / F8 / Delete | Move to trash, with Yes/Cancel confirmation |
-| Shift+Delete | Permanently delete, with separate confirmation |
-| Alt+V / F3, F4, F9 | Viewer, external editor, information |
-| Alt+1 through Alt+6 | Column count (adapted to terminal width) |
-| Alt+N / E / S / T | Sort by name / extension / size / modified |
-| Alt+- | Reverse sort |
-| Alt+Z, F5 / Ctrl+R | Hidden files, refresh |
-| `/` or `?` | Shell command in the displayed directory |
-| F1, F12 | Help, command menu |
-| Esc | Close dialog or clear search and selection |
-| Alt+X / Ctrl+Q | Exit to shell |
+| Backspace | Parent directory |
+| `~` / `\` | Home / root directory |
+| `gg` / `G`, Home / End | First / last entry |
+| Ctrl+D / Ctrl+U | Half-page down / up |
+| PgUp / PgDn | Full page up / down |
+| `H` / `L` | Back / forward directory history |
+| `/` | Incremental, case-insensitive substring search; entries remain visible |
+| `n` / `N` | Next / previous search match, wrapping at either end |
+| Space | Mark/unmark current entry and advance |
+| `v` | Start/end range selection; moving extends or shrinks the range |
+| `*`, Ctrl+A / Alt+U | Invert selection, select all / clear all |
+| `+` / `-` | Select / deselect by wildcard |
+| `c` / Insert / Alt+C | Copy |
+| `m` / F6 / Alt+M | Move |
+| `r` / F2 / Alt+R | Rename current entry |
+| `d` / Delete / F8 / Alt+D | Move current/marked entries to trash |
+| `D` / Shift+Delete | Permanently delete with explicit confirmation |
+| `.` / Alt+Z | Toggle hidden files |
+| `!` | Run a shell command in the displayed directory |
+| `:` | MDIR command input: `cd`, `mkdir`, `q` only |
+| `q` / Ctrl+Q / Alt+X | Exit to shell |
+| Esc | Leave Visual mode or clear search; preserve marked files |
 
-In input dialogs, Ctrl+U clears the field, Backspace edits, Enter accepts, and
-Esc cancels. Paths support `~` and `~/`. They are literal paths, not shell code.
-Some terminals intercept Alt shortcuts; function keys provide alternatives.
+Search mode edits the query with Backspace or Ctrl+U. Enter accepts it and
+returns to Normal mode; Esc restores the previous cursor and query without
+changing marked files. A query with no match reports that and restores its starting
+cursor. Matching filenames are underlined. Search does not hide
+nonmatching entries. In Visual mode, the range includes the anchor and current
+entry, excludes `..`, and adds to any preexisting marks. Press `v` or Esc to
+finish the range while keeping its marks.
+
+Function keys remain: F1 help, F2 rename, F3 viewer, F4 external editor, F5
+refresh, F6 move, F7 mkdir, F8 trash, F9 information, F10 MCD, and F12 menu.
+**F11 is unbound.** Alt+1 through Alt+6 set columns. Alt+N/E/S/T sort by
+name/extension/size/modified; Alt+- reverses sorting. Ctrl+R also refreshes.
+
+In text inputs, Ctrl+U clears, Backspace edits, Enter accepts, and Esc cancels.
+Paths support `~` and `~/`. Some terminals intercept Alt shortcuts; the Normal
+mode and function-key bindings provide alternatives.
+
+### Colon commands
+
+```text
+:cd PATH       change directory; bare :cd goes home
+:mkdir NAME    create one directory
+:q             quit to shell
+```
+
+The path is the entire remainder of the command, optionally enclosed in matching
+single or double quotes, so `:cd "a directory"` and `:cd a directory` both work.
+These are literal paths, with `~/` expansion; colon commands do not evaluate
+shell code, expand variables, or implement shell flags. Unknown commands and
+extra arguments to `:q` are errors. Use `!` for actual shell commands.
 
 ## MCD directory tree
 
@@ -74,11 +103,12 @@ and immediate children are expanded. Enter chooses the highlighted directory;
 Esc cancels without changing the browser directory. The chosen directory also
 becomes your shell directory when you exit through the shell function.
 
-- Up/Down, Home/End, PgUp/PgDn move through visible directories.
-- Right or `+` expands a branch; Right again moves into its first child.
-- Left collapses an open branch, or moves to its parent if closed. `-` collapses;
-  `.` moves directly to the parent. Backspace edits search, or moves to parent.
-- Type a name to search expanded branches; Ctrl+L or Space finds the next match.
+- `j/k` or Up/Down, Home/End, `gg/G`, PgUp/PgDn move through visible directories.
+- `l`, Right, or `+` expands a branch; `l`/Right again enters its first child.
+- `h`/Left collapses an open branch or moves to its parent if closed. `-`
+  collapses; `.` or Backspace moves directly to the parent.
+- `/` searches expanded branches. Enter accepts the query; Esc cancels search.
+  In tree Normal mode, `n`/`N` find next/previous; Space or Ctrl+L finds next.
 - F2 or F5 rereads the selected branch (discarding its expanded descendants).
 
 Branches load on demand, with dot-directories included. Directory symlinks are
@@ -105,12 +135,12 @@ This flow has exactly two dialog levels; F10 in the main browser still navigates
 
 Existing targets are refused, including dangling symlinks. Directory copies preserve symlinks without following
 them. Moves use Linux's atomic no-replace rename; across filesystems, use copy,
-verify, then remove the source. Delete/F8/Alt+D move entries to the desktop trash
+verify, then remove the source. `d`/Delete/F8/Alt+D move entries to the desktop trash
 using the `gio trash` executable. GIO must be installed at runtime and on `PATH`;
 no GTK/GIO library or extra dependency is needed to build MDIR. There is no shell
 involved in trashing, and filenames are passed as separate arguments.
 
-Shift+Delete permanently removes entries and explicitly labels its confirmation.
+`D`/Shift+Delete permanently removes entries and explicitly labels its confirmation.
 Both confirmations list affected entries and default to Cancel. Press Y (or use
 arrows/Tab) to select **Yes**, then Enter to confirm. Esc cancels; Enter on the
 default Cancel leaves files untouched.
@@ -182,7 +212,11 @@ verify sources survive without permanent fallback. Directory/symlink tests check
 that contents survive and link targets remain untouched. Fixtures are disposable
 and removed afterward. Destination-picker tests cover typed paths, nested MCD
 selection, nearest existing parents, cancellation, editing the chosen path, and
-preserving the source directory and marked set for copy/move.
+preserving the source directory and marked set for copy/move. Modal tests cover
+hjkl, `gg/G`, half-page movement, Search/Normal separation, `n/N`, hidden files,
+range selection and cancellation, `H/L` history, colon commands, and MCD search.
+A test-only terminal parser checks rendered screen text across incremental redraws;
+it does not add a runtime dependency to the installed binary.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.

@@ -5,7 +5,6 @@ use crossterm::event::{KeyCode as K, KeyEvent, KeyModifiers as M};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
 };
 
 // A pathological directory must produce an explicit error rather than exhaust memory.
@@ -31,7 +30,8 @@ pub struct Tree {
     pub cursor: usize,
     pub search: String,
     pub message: String,
-    search_at: Instant,
+    search_origin: Option<(usize, String)>,
+    pending_g: bool,
 }
 
 pub enum Command {
@@ -51,7 +51,8 @@ impl Tree {
             cursor: 0,
             search: String::new(),
             message: String::new(),
-            search_at: Instant::now(),
+            search_origin: None,
+            pending_g: false,
         };
         // Open only ancestors and the current branch, keeping siblings visible.
         let ancestors: Vec<_> = cwd.ancestors().collect();
@@ -144,10 +145,13 @@ impl Tree {
     }
 
     fn find(&mut self, start: usize) {
-        let prefix = self.search.to_lowercase();
+        let pattern = self.search.to_lowercase();
+        if pattern.is_empty() {
+            return;
+        }
         for delta in 0..self.nodes.len() {
             let index = (start + delta) % self.nodes.len();
-            if self.nodes[index].name().to_lowercase().starts_with(&prefix) {
+            if self.nodes[index].name().to_lowercase().contains(&pattern) {
                 self.cursor = index;
                 self.message.clear();
                 return;
@@ -156,11 +160,77 @@ impl Tree {
         self.message = format!("No match in expanded branches: {}", self.search);
     }
 
+    pub fn searching(&self) -> bool {
+        self.search_origin.is_some()
+    }
+
+    fn find_previous(&mut self) {
+        if self.search.is_empty() {
+            return;
+        }
+        let pattern = self.search.to_lowercase();
+        let count = self.nodes.len();
+        for delta in 1..=count {
+            let index = (self.cursor + count - delta % count) % count;
+            if self.nodes[index].name().to_lowercase().contains(&pattern) {
+                self.cursor = index;
+                return;
+            }
+        }
+        self.message = format!("No match in expanded branches: {}", self.search);
+    }
+
     pub fn key(&mut self, key: KeyEvent, page_rows: usize) -> Result<Command> {
         self.message.clear();
+        if let Some((original_cursor, original_search)) = self.search_origin.take() {
+            match key.code {
+                K::Esc => {
+                    self.cursor = original_cursor;
+                    self.search = original_search;
+                    return Ok(Command::Stay);
+                }
+                K::Enter => {
+                    if !self.search.is_empty() {
+                        self.find(0);
+                        if self.message.starts_with("No match") {
+                            self.cursor = original_cursor;
+                        }
+                    }
+                    return Ok(Command::Stay);
+                }
+                K::Backspace => {
+                    self.search.pop();
+                }
+                K::Char('u') if key.modifiers.contains(M::CONTROL) => self.search.clear(),
+                K::Char(c) if !key.modifiers.intersects(M::ALT | M::CONTROL) => self.search.push(c),
+                _ => {}
+            }
+            if self.search.is_empty() {
+                self.cursor = original_cursor;
+            } else {
+                self.find(0);
+                if self.message.starts_with("No match") {
+                    self.cursor = original_cursor;
+                }
+            }
+            self.search_origin = Some((original_cursor, original_search));
+            return Ok(Command::Stay);
+        }
+        if self.pending_g {
+            self.pending_g = false;
+            if key.code == K::Char('g') && !key.modifiers.intersects(M::ALT | M::CONTROL) {
+                self.cursor = 0;
+                return Ok(Command::Stay);
+            }
+        }
         if key.modifiers.contains(M::CONTROL) {
-            if key.code == K::Char('l') {
-                self.find(self.cursor + 1);
+            match key.code {
+                K::Char('l') => self.find(self.cursor + 1),
+                K::Char('d') => {
+                    self.cursor = (self.cursor + (page_rows / 2).max(1)).min(self.nodes.len() - 1)
+                }
+                K::Char('u') => self.cursor = self.cursor.saturating_sub((page_rows / 2).max(1)),
+                _ => {}
             }
             return Ok(Command::Stay);
         }
@@ -170,20 +240,26 @@ impl Tree {
         match key.code {
             K::Esc | K::F(10) => return Ok(Command::Cancel),
             K::Enter => return Ok(Command::Choose(self.nodes[self.cursor].path.clone())),
-            K::Up => self.cursor = self.cursor.saturating_sub(1),
-            K::Down => self.cursor = (self.cursor + 1).min(self.nodes.len() - 1),
+            K::Up | K::Char('k') => self.cursor = self.cursor.saturating_sub(1),
+            K::Down | K::Char('j') => self.cursor = (self.cursor + 1).min(self.nodes.len() - 1),
             K::Home | K::Char('\\') => self.cursor = 0,
-            K::End => self.cursor = self.nodes.len() - 1,
+            K::End | K::Char('G') => self.cursor = self.nodes.len() - 1,
+            K::Char('g') => self.pending_g = true,
+            K::Char('n') => self.find(self.cursor + 1),
+            K::Char('N') => self.find_previous(),
+            K::Char('/') => {
+                self.search_origin = Some((self.cursor, std::mem::take(&mut self.search)))
+            }
             K::PageUp => self.cursor = self.cursor.saturating_sub(page_rows),
             K::PageDown => self.cursor = (self.cursor + page_rows).min(self.nodes.len() - 1),
-            K::Right => {
+            K::Right | K::Char('l') => {
                 if !self.nodes[self.cursor].expanded {
                     self.expand()?;
                 } else if self.cursor + 1 < self.subtree_end() {
                     self.cursor += 1;
                 }
             }
-            K::Left => {
+            K::Left | K::Char('h') => {
                 if self.nodes[self.cursor].expanded {
                     self.collapse();
                 } else {
@@ -193,21 +269,9 @@ impl Tree {
             K::Char('+') => self.expand()?,
             K::Char('-') => self.collapse(),
             K::Char('.') => self.parent(),
-            K::Backspace if self.search.is_empty() => self.parent(),
-            K::Backspace => {
-                self.search.pop();
-                self.find(0);
-            }
+            K::Backspace => self.parent(),
             K::Char(' ') => self.find(self.cursor + 1),
             K::F(2) | K::F(5) => self.reload()?,
-            K::Char(c) => {
-                if self.search_at.elapsed() > Duration::from_secs(2) {
-                    self.search.clear();
-                }
-                self.search_at = Instant::now();
-                self.search.push(c);
-                self.find(0);
-            }
             _ => {}
         }
         Ok(Command::Stay)

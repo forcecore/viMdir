@@ -12,20 +12,92 @@ const CYAN: Color = Color::Rgb(0, 170, 170);
 const WHITE: Color = Color::Rgb(220, 220, 220);
 
 pub const MENU: &[&str] = &[
-    "Copy                 Alt+C",
-    "Move                 Alt+M",
-    "Rename                  F2",
+    "Copy                     c",
+    "Move                     m",
+    "Rename                r/F2",
     "Make directory          F7",
     "Move to trash           F8",
     "View                    F3",
-    "Change directory       F11",
-    "Shell command            /",
+    "Change directory       :cd",
+    "Shell command            !",
     "Help                    F1",
-    "Exit to shell        Alt+X",
+    "Exit to shell            q",
     "MCD directory tree     F10",
 ];
 
-pub const HELP: &str = "MDIR · Rust edition\n\nNAVIGATION\n  Up/Down             Previous/next entry\n  Left/Right          Previous/next column\n  Home/End            First/last entry\n  PgUp/PgDn           Previous/next page\n  Enter / Tab         Enter directory or view file\n  . / Backspace       Parent (Backspace edits an active search)\n  \\                   Root directory\n  ~ / |               Home directory\n  F10                 MCD directory tree\n  F11                 Change directory (supports ~/ paths)\n  Alt+Left/Right      Back/forward directory history\n  Type a name         Prefix search; resets after two seconds\n  Ctrl+L              Next prefix match\n\nSELECTION AND FILES\n  Space               Mark/unmark and advance\n  Alt+U / Ctrl+A      Select all / clear all\n  * / Ctrl+U          Invert selection\n  + / -               Select/deselect by wildcard (* and ?)\n  Alt+C / Insert      Copy marked entries, or current entry\n  Alt+M / F6          Move marked entries, or current entry\n  Alt+R / F2          Rename current entry\n  F7                  Create directory\n  Alt+D / F8 / Del    Move to trash; confirm Yes + Enter\n  Shift+Delete        Permanently delete; confirm Yes + Enter\n  Alt+V / F3          View text (UTF-8 replacement, max 2 MiB)\n  F4                  Edit with $EDITOR (executable path), or vi\n  F9                  File information\n\nDISPLAY\n  Alt+1..6            Number of columns\n  Alt+N/E/S/T         Sort by name/extension/size/modified\n  Alt+-              Reverse sort (directories remain first)\n  Alt+Z               Show/hide dotfiles\n  F5 / Ctrl+R         Refresh\n  F12                 Command menu\n  / or ?              Run a shell command in this directory\n  Esc                 Close dialog or clear selection/search\n  Ctrl+U in input     Clear input; Backspace edits; Enter accepts\n  F10 in Copy/Move    Pick destination with MCD; Enter fills field\n  Alt+X / Ctrl+Q      Exit to shell in this directory*\n\n* Source shell/mdir.sh for shell directory integration.\n\nExisting destinations are never overwritten. Directory copies do not\nfollow symlinks. Moves within a filesystem are atomic; moves across\nfilesystems require copy then delete. Operations run in the foreground.\nFailures may leave partial copies: inspect the error and operation log.\n\nThis is a new implementation inspired by MDIR and LinM. It does not\nrun DOS programs or yet implement archives or FTP/SFTP.\n\nMCD: Up/Down select; Right/+ expands; Left/- collapses; Left on a\nclosed branch or . moves to parent; Enter chooses; Esc cancels.\nType to find in expanded branches; Ctrl+L/Space finds next.\nF2/F5 reloads a branch; Home/End and PgUp/PgDn navigate.\nDot-directories are included; symlinks are excluded to prevent cycles.\n\nViewer: Up/Down, PgUp/PgDn, Home/End; Esc or q closes.";
+pub const HELP: &str = "MDIR · Modal Rust edition
+
+NORMAL / VISUAL
+  hjkl / arrows       Move cursor (h/l move between file columns)
+  Enter / Tab         Enter directory or view file
+  Backspace           Parent directory
+  ~ / |, \\            Home, root directory
+  gg / G              First / last entry
+  Ctrl+D / Ctrl+U     Half-page down / up
+  PgUp/PgDn           Full-page down / up
+  H / L               Back / forward directory history
+  /                   Search mode: case-insensitive filename substring
+  n / N               Next / previous match; wrap around
+  Space               Mark/unmark current entry and advance
+  v                   Start/end range selection; motions extend it
+  *                   Invert selection
+  Ctrl+A / Alt+U      Select all / clear all
+  + / -               Select/deselect by wildcard
+  Esc                 Leave Visual or clear search; preserve marks
+
+FILES AND COMMANDS
+  c / Insert / Alt+C  Copy current/marked entries
+  m / F6 / Alt+M      Move current/marked entries
+  r / F2 / Alt+R      Rename current entry
+  d / Delete / F8     Move current/marked entries to trash
+  D / Shift+Delete    Permanently delete, with explicit confirmation
+  F3 / Alt+V          View text (max 2 MiB)
+  F4                  Edit with $EDITOR (executable path), or vi
+  F5 / Ctrl+R         Refresh
+  F7                  Create directory
+  F9                  File information
+  F10                 MCD tree
+  F12                 Command menu
+  !                   Run shell command; final cwd returns to MDIR
+  :                   MDIR commands: cd [PATH], mkdir NAME, q
+  q / Ctrl+Q / Alt+X  Exit to shell in this directory*
+  . / Alt+Z           Toggle hidden files
+  Alt+1..6            Number of columns
+  Alt+N/E/S/T         Sort by name/extension/size/modified
+  Alt+-              Reverse sort
+
+SEARCH
+  Type                Find matching filename without hiding entries
+  Enter               Accept and return to Normal mode
+  Esc                 Restore previous cursor and search; keep marks
+  Backspace / Ctrl+U  Edit / clear query
+
+INPUT
+  Enter               Accept input
+  Esc                 Cancel input
+  Ctrl+U / Backspace  Clear / edit text
+  F10 in Copy/Move    Choose destination with MCD; Enter fills field
+                      Esc in MCD returns to the unchanged field
+
+MCD
+  hjkl / arrows       Move up/down, collapse/parent, expand/child
+  /                   Search expanded branches; Enter accepts search
+  n / N / Space       Next / previous / next search match
+  Enter               Choose directory (after leaving Search mode)
+  Esc                 Cancel tree or its search mode
+  F2 / F5             Reload selected branch
+  Home/End, gg/G      First / last directory
+  Dot-directories included; symlinks excluded to prevent cycles
+
+VIEWER
+  j/k / arrows        Scroll; PgUp/PgDn; g/G first/last line
+  Esc / q / F3        Close viewer
+
+* Source shell/mdir.sh for parent-shell directory integration.
+Existing destinations are never overwritten. Trash uses GIO and never
+falls back to permanent deletion. Copy/move failures can leave partial
+work; inspect the error and operation log. Archives, FTP/SFTP, and DOS
+execution are not implemented. F11 has no binding.";
 
 fn base() -> Style {
     Style::default().fg(WHITE).bg(BLUE)
@@ -54,8 +126,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     ])
     .split(area);
     frame.render_widget(
-        Paragraph::new(" MDIR  Rust edition    F1 Help   F12 Menu    Alt+X Exit to shell")
-            .style(bar().add_modifier(Modifier::BOLD)),
+        Paragraph::new(format!(
+            " MDIR  [{}]   F1 Help   / Search   : Commands   ! Shell   q Exit",
+            app.mode_label()
+        ))
+        .style(bar().add_modifier(Modifier::BOLD)),
         parts[0],
     );
     let path = format!(
@@ -113,6 +188,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     .add_modifier(Modifier::BOLD)
             } else {
                 base().fg(if selected { Color::Yellow } else { color })
+            };
+            let style = if !app.search.is_empty()
+                && !entry.parent
+                && entry
+                    .name
+                    .to_lowercase()
+                    .contains(&app.search.to_lowercase())
+            {
+                style.add_modifier(Modifier::UNDERLINED)
+            } else {
+                style
             };
             let item_area = Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
             let fields = Layout::horizontal([
@@ -179,14 +265,25 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .get(app.cursor)
         .map(|e| format!("{} · {}", app.status, e.name))
         .unwrap_or_else(|| app.status.clone());
-    frame.render_widget(Paragraph::new(status).style(base()), parts[4]);
+    let status = if matches!(app.modal, Some(Modal::Search { .. })) {
+        format!("/{}  · {}", app.search, app.status)
+    } else {
+        status
+    };
     frame.render_widget(
-        Paragraph::new(" 1Help 2Rename 3View 4Edit 5Refresh 6Move 7Mkdir 8Trash 9Info 10MCD 11CD")
-            .style(bar()),
+        Paragraph::new(status).style(base().fg(Color::Yellow)),
+        parts[4],
+    );
+    frame.render_widget(
+        Paragraph::new(
+            " 1Help 2Rename 3View 4Edit 5Refresh 6Move 7Mkdir 8Trash 9Info 10MCD 12Menu",
+        )
+        .style(bar()),
         parts[5],
     );
     if let Some(modal) = &app.modal {
         match modal {
+            Modal::Search { .. } => {}
             Modal::Delete {
                 action,
                 targets,
@@ -478,9 +575,18 @@ fn draw_tree(frame: &mut Frame, tree: &crate::tree::Tree, purpose: &TreePurpose)
     let message = if !tree.message.is_empty() {
         tree.message.clone()
     } else if !tree.search.is_empty() {
-        format!("Find: {} · Ctrl+L/Space: next", tree.search)
+        format!(
+            "{} /{} · {}",
+            if tree.searching() { "SEARCH" } else { "TREE" },
+            tree.search,
+            if tree.searching() {
+                "Enter accepts · Esc cancels"
+            } else {
+                "n/N next/previous"
+            }
+        )
     } else {
-        "Type to find · F2/F5 reload branch · Dot-directories included".into()
+        "/ search · hjkl move · F2/F5 reload · Dot-directories included".into()
     };
     frame.render_widget(
         Paragraph::new(message).style(base().fg(Color::Yellow)),

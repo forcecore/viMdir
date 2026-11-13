@@ -1,7 +1,7 @@
 //! Drives the real binary through a PTY; checks shell cwd and file deletion against the filesystem.
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     fs::{self, File},
     io::{ErrorKind, Read, Write},
     os::fd::FromRawFd,
@@ -15,6 +15,8 @@ struct Session {
     child: Child,
     terminal: File,
     output: Vec<u8>,
+    screen: vt100::Parser,
+    frames: VecDeque<(usize, String)>,
 }
 
 impl Session {
@@ -89,8 +91,10 @@ exit "$mdir_result""#,
             child,
             terminal,
             output: Vec::new(),
+            screen: vt100::Parser::new(24.try_into().unwrap(), 100.try_into().unwrap(), 0),
+            frames: VecDeque::new(),
         };
-        session.wait_for(0, b"11CD")?;
+        session.wait_for(0, b"12Menu")?;
         Ok(session)
     }
 
@@ -101,6 +105,12 @@ exit "$mdir_result""#,
                 Ok(0) => break,
                 Ok(count) => {
                     self.output.extend_from_slice(&buffer[..count]);
+                    self.screen.process(&buffer[..count]);
+                    self.frames
+                        .push_back((self.output.len(), self.screen.screen().contents()));
+                    if self.frames.len() > 256 {
+                        self.frames.pop_front();
+                    }
                     ensure!(
                         self.output.len() <= 1024 * 1024,
                         "PTY output exceeded probe budget"
@@ -130,6 +140,9 @@ exit "$mdir_result""#,
             if self.output[start..]
                 .windows(expected.len())
                 .any(|s| s == expected)
+                || self.frames.iter().any(|(position, text)| {
+                    *position > start && text.contains(std::str::from_utf8(expected).unwrap())
+                })
             {
                 return Ok(());
             }
@@ -138,19 +151,19 @@ exit "$mdir_result""#,
         bail!(
             "PTY missing {:?}: {}",
             String::from_utf8_lossy(expected),
-            String::from_utf8_lossy(&self.output[start..])
+            self.screen.screen().contents()
         );
     }
 
     fn shell_command(&mut self, text: &str) -> Result<()> {
-        self.terminal.write_all(b"/")?;
+        self.terminal.write_all(b"!")?;
         let start = self.output.len();
         self.terminal.write_all(text.as_bytes())?;
         self.terminal.write_all(b"\r")?;
         self.wait_for(start, b"Press Enter to return")?;
         let start = self.output.len();
         self.terminal.write_all(b"\r")?;
-        self.wait_for(start, b"11CD")?;
+        self.wait_for(start, b"12Menu")?;
         // Close an expected error dialog, or clear search/selection after success.
         self.terminal.write_all(b"\x1b")?;
         thread::sleep(Duration::from_millis(100));
@@ -158,8 +171,23 @@ exit "$mdir_result""#,
         Ok(())
     }
 
+    fn rename_current(&mut self, name: &str) -> Result<()> {
+        let start = self.output.len();
+        self.terminal.write_all(b"r")?;
+        self.wait_for(start, b"[INPUT]")?;
+        let start = self.output.len();
+        self.terminal.write_all(b"\x15")?;
+        self.terminal.write_all(name.as_bytes())?;
+        self.terminal.write_all(b"\r")?;
+        self.wait_for(start, b"[NORMAL]")
+    }
+
     fn finish(&mut self) -> Result<()> {
         self.terminal.write_all(b"\x11")?;
+        self.wait_exit()
+    }
+
+    fn wait_exit(&mut self) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             self.pump()?;
@@ -219,9 +247,9 @@ fn shell_cd_updates_browser_and_parent_shell() -> Result<()> {
                 }) {
                     ensure!(
                         session
-                            .output
-                            .windows(b"Operation failed".len())
-                            .any(|chunk| chunk == b"Operation failed"),
+                            .frames
+                            .iter()
+                            .any(|(_, frame)| frame.contains("Operation failed")),
                         "Failed command must report its error"
                     );
                 }
@@ -267,6 +295,8 @@ fn deletion_confirms_current_or_marked_files_and_preserves_cancelled_files() -> 
             ("Delete", b"\x1b[3~"),
             ("F8", b"\x1b[19~"),
             ("Alt+D", b"\x1bd"),
+            ("d", b"d"),
+            ("D", b"D"),
             ("Shift+Delete", b"\x1b[3;2~"),
         ];
         // Cancellation controls verify that reaching the dialog alone cannot delete files.
@@ -282,10 +312,10 @@ fn deletion_confirms_current_or_marked_files_and_preserves_cancelled_files() -> 
                         fs::write(root.join(name), name)?;
                     }
                     let before = trash_infos(&root)?;
-                    let permanent = *key_name == "Shift+Delete";
+                    let permanent = matches!(*key_name, "Shift+Delete" | "D");
                     let marker = root.join("parent-cwd");
                     let mut session = Session::launch("/bin/bash", &root, &marker)?;
-                    session.terminal.write_all(b"alpha")?;
+                    session.terminal.write_all(b"/alpha\r")?;
                     if marked {
                         session.terminal.write_all(b"  ")?;
                     }
@@ -427,7 +457,7 @@ fn gio_failure_never_falls_back_to_permanent_deletion() -> Result<()> {
                 &root.join("parent-cwd"),
                 bin.as_os_str(),
             )?;
-            session.terminal.write_all(b"alpha  ")?;
+            session.terminal.write_all(b"/alpha\r  ")?;
             let start = session.output.len();
             session.terminal.write_all(b"\x1b[3~")?;
             session.wait_for(start, b"trash:")?;
@@ -477,7 +507,7 @@ fn gio_preserves_directory_payload_and_trashes_symlink_without_following_it() ->
         fs::write(root.join("keep-dir/safe"), b"untouched target")?;
         symlink(root.join("keep-dir"), root.join("bravo-link"))?;
         let mut session = Session::launch("/bin/bash", &root, &root.join("parent-cwd"))?;
-        session.terminal.write_all(b"alpha  ")?;
+        session.terminal.write_all(b"/alpha\r  ")?;
         let start = session.output.len();
         session.terminal.write_all(b"\x1b[3~")?;
         session.wait_for(start, b"trash:")?;
@@ -526,7 +556,12 @@ fn copy_move_destinations_support_typing_nested_tree_and_cancellation() -> Resul
     ));
     fs::create_dir(&fixture)?;
     let result = (|| -> Result<()> {
-        let operations: &[(&str, &[u8])] = &[("copy", b"\x1bc"), ("move", b"\x1bm")];
+        let operations: &[(&str, &[u8])] = &[
+            ("copy", b"c"),
+            ("move", b"m"),
+            ("copy", b"\x1bc"),
+            ("move", b"\x1bm"),
+        ];
         let mut case_index = 0;
         for (operation, shortcut) in operations {
             for marked in [false, true] {
@@ -546,13 +581,13 @@ fn copy_move_destinations_support_typing_nested_tree_and_cancellation() -> Resul
                     }
                     let marker = root.join("parent-cwd");
                     let mut session = Session::launch("/bin/bash", &root, &marker)?;
-                    session.terminal.write_all(b"alpha")?;
+                    session.terminal.write_all(b"/alpha\r")?;
                     if marked {
                         session.terminal.write_all(b"  ")?;
                     }
                     let start = session.output.len();
                     session.terminal.write_all(shortcut)?;
-                    session.wait_for(start, b"browse")?;
+                    session.wait_for(start, b"[INPUT]")?;
                     session.terminal.write_all(b"\x15")?;
                     let initial = match mode {
                         "tree" | "edit chosen" => destination.join("missing/new-file"),
@@ -567,7 +602,7 @@ fn copy_move_destinations_support_typing_nested_tree_and_cancellation() -> Resul
                     } else {
                         let start = session.output.len();
                         session.terminal.write_all(b"\x1b[21~")?;
-                        session.wait_for(start, b"destination")?;
+                        session.wait_for(start, b"[TREE]")?;
                         // The tree must start at the typed path's nearest existing directory.
                         // That directory is already expanded; Right selects its nested child.
                         session.terminal.write_all(b"\x1b[C")?;
@@ -579,7 +614,7 @@ fn copy_move_destinations_support_typing_nested_tree_and_cancellation() -> Resul
                                 b"\r"
                             },
                         )?;
-                        session.wait_for(start, b"browse")?;
+                        session.wait_for(start, b"[INPUT]")?;
                         if mode == "cancel tree" && !marked {
                             destination.join("cancel-kept.txt")
                         } else if mode == "cancel tree" || mode == "cancel both" {
@@ -673,6 +708,384 @@ fn copy_move_destinations_support_typing_nested_tree_and_cancellation() -> Resul
                     }
                 }
             }
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
+fn vim_motions_select_the_expected_entry() -> Result<()> {
+    let fixture = std::env::temp_dir().join(format!(
+        "mdir-vim-motions-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        // PTY is 24 rows; browser has 17 file rows, so horizontal movement advances 17 entries.
+        let cases: &[(&str, &[u8], usize)] = &[
+            ("j", b"ggjj", 0),
+            ("k", b"Gk", 58),
+            ("l", b"ggjjl", 17),
+            ("h", b"Gh", 42),
+            ("gg", b"Gggjj", 0),
+            ("G", b"G", 59),
+            ("Ctrl+D", b"ggjj\x04", 8),
+            ("Ctrl+U", b"G\x15", 51),
+        ];
+        for (index, (name, keys, expected)) in cases.iter().enumerate() {
+            let root = fixture.join(format!("case-{index}"));
+            fs::create_dir(&root)?;
+            fs::create_dir(root.join("home"))?;
+            for file_index in 0..60 {
+                let name = format!("file-{file_index:03}");
+                fs::write(root.join(&name), name)?;
+            }
+            let mut session = Session::launch("/bin/bash", &root, &root.join("parent-cwd"))?;
+            session.terminal.write_all(keys)?;
+            session.rename_current("motion-result")?;
+            session.finish()?;
+            eprintln!("Reading motion result for {name}: {}", root.display());
+            ensure!(
+                fs::read(root.join("motion-result"))? == format!("file-{expected:03}").as_bytes(),
+                "Wrong entry for {name}"
+            );
+            ensure!(
+                !root.join(format!("file-{expected:03}")).try_exists()?,
+                "Motion did not select expected source"
+            );
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
+fn search_is_explicit_incremental_and_separate_from_normal_actions() -> Result<()> {
+    let fixture = std::env::temp_dir().join(format!(
+        "mdir-modal-search-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let cases: &[(&str, &[u8], &str)] = &[
+            ("substring case folding", b"/NOTE\r", "alpha-note"),
+            ("next match", b"/match\rn", "match-b"),
+            ("previous match wraps", b"/match\rN", "match-b"),
+            ("q is text in Search", b"/q\r", "q.txt"),
+            ("d is text in Search", b"/d\r", "delta"),
+            ("unknown normal letters do not search", b"/b\rz", "bravo"),
+            ("dot shows hidden files", b"./hidden\r", ".hidden.txt"),
+            ("cancel restores cursor", b"/bravo\r/alpha", "bravo"),
+            (
+                "unmatched query restores cursor",
+                b"/bravo\r/no-such-match\r",
+                "bravo",
+            ),
+        ];
+        for (index, (name, keys, expected)) in cases.iter().enumerate() {
+            let root = fixture.join(format!("case-{index}"));
+            fs::create_dir(&root)?;
+            fs::create_dir(root.join("home"))?;
+            for name in [
+                "alpha-note",
+                "bravo",
+                "bz",
+                "delta",
+                "match-a",
+                "match-b",
+                "q.txt",
+                ".hidden.txt",
+            ] {
+                fs::write(root.join(name), name)?;
+            }
+            let mut session = Session::launch("/bin/bash", &root, &root.join("parent-cwd"))?;
+            let start = session.output.len();
+            session.terminal.write_all(keys)?;
+            if *name == "cancel restores cursor" {
+                session.wait_for(start, b"[SEARCH]")?;
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b")?;
+                session.wait_for(start, b"cancelled")?;
+            }
+            if *name == "unmatched query restores cursor" {
+                session.wait_for(start, b"No match")?;
+            }
+            session.rename_current("search-result")?;
+            session.finish()?;
+            eprintln!("Reading search result for {name}: {}", root.display());
+            ensure!(
+                fs::read(root.join("search-result"))? == expected.as_bytes(),
+                "Wrong search selection for {name}"
+            );
+            ensure!(
+                trash_infos(&root)?.is_empty(),
+                "Typing in Search caused trashing"
+            );
+            ensure!(
+                !root.join(expected).try_exists()?,
+                "Search did not select expected source"
+            );
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
+fn colon_commands_and_history_change_the_parent_shell_directory() -> Result<()> {
+    let fixture = std::env::temp_dir().join(format!(
+        "mdir-modal-commands-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let cases: &[(&str, &[u8], &str)] = &[
+            ("q", b"q", ""),
+            (":q", b":q\r", ""),
+            ("F11 is unbound", b"\x1b[23~:q\r", ""),
+            (
+                "cd quoted path",
+                b":cd \"child space\"\r:q\r",
+                "child space",
+            ),
+            ("cd home", b":cd\r:q\r", "home"),
+            ("H goes back", b":cd \"child space\"\rH:q\r", ""),
+            (
+                "L goes forward",
+                b":cd \"child space\"\rHL:q\r",
+                "child space",
+            ),
+            ("Backspace is parent", b":cd \"child space\"\r\x7f:q\r", ""),
+            ("mkdir quoted path", b":mkdir \"new dir\"\r:q\r", ""),
+            (
+                "mkdir literal shell punctuation",
+                b":mkdir dir; touch injected\r:q\r",
+                "",
+            ),
+        ];
+        for (index, (name, keys, expected)) in cases.iter().enumerate() {
+            let root = fixture.join(format!("case-{index}"));
+            fs::create_dir(&root)?;
+            fs::create_dir(root.join("home"))?;
+            fs::create_dir(root.join("child space"))?;
+            let marker = root.join("parent-cwd");
+            let mut session = Session::launch("/bin/bash", &root, &marker)?;
+            session.terminal.write_all(keys)?;
+            session.wait_exit()?;
+            eprintln!("Reading command result for {name}: {}", marker.display());
+            ensure!(
+                fs::read(&marker)?
+                    == format!(
+                        "{}\n",
+                        if expected.is_empty() {
+                            root.clone()
+                        } else {
+                            root.join(expected)
+                        }
+                        .display()
+                    )
+                    .as_bytes(),
+                "Wrong cwd for {name}"
+            );
+            if *name == "mkdir quoted path" {
+                ensure!(
+                    root.join("new dir").is_dir(),
+                    ":mkdir did not create quoted path"
+                );
+            }
+            if *name == "mkdir literal shell punctuation" {
+                ensure!(
+                    root.join("dir; touch injected").is_dir(),
+                    ":mkdir must treat the path literally"
+                );
+                ensure!(
+                    !root.join("injected").try_exists()?,
+                    "Colon command executed shell syntax"
+                );
+            }
+        }
+        // Only the requested colon commands exist; unknown commands fail visibly.
+        let root = fixture.join("unknown-command");
+        fs::create_dir(&root)?;
+        fs::create_dir(root.join("home"))?;
+        let mut session = Session::launch("/bin/bash", &root, &root.join("parent-cwd"))?;
+        let start = session.output.len();
+        session.terminal.write_all(b":sort name\r")?;
+        session.wait_for(start, b"Unknown MDIR command")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.terminal.write_all(b":q\r")?;
+        session.wait_exit()?;
+        Ok(())
+    })();
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
+fn visual_ranges_shrink_and_escape_preserves_marks() -> Result<()> {
+    let fixture = std::env::temp_dir().join(format!(
+        "mdir-visual-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        for variant in [
+            "v ends range",
+            "Esc ends range",
+            "existing marks",
+            "cancel search and normal",
+        ] {
+            let root = fixture.join(variant);
+            fs::create_dir(&root)?;
+            fs::create_dir(root.join("home"))?;
+            for name in [
+                "alpha.txt",
+                "bravo.txt",
+                "charlie.txt",
+                "keep.txt",
+                "untouched.txt",
+            ] {
+                fs::write(root.join(name), name)?;
+            }
+            let mut session = Session::launch("/bin/bash", &root, &root.join("parent-cwd"))?;
+            if variant == "cancel search and normal" {
+                let start = session.output.len();
+                session.terminal.write_all(b"/alpha\r /charlie")?;
+                session.wait_for(start, b"[SEARCH]")?;
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b")?;
+                session.wait_for(start, b"cancelled")?;
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b")?;
+                session.wait_for(start, b"marks preserved")?;
+            } else {
+                if variant == "existing marks" {
+                    session.terminal.write_all(b"/keep\r ")?;
+                }
+                let start = session.output.len();
+                session.terminal.write_all(b"/alpha\rvjjk")?;
+                session.wait_for(start, b"[VISUAL]")?;
+                let start = session.output.len();
+                session.terminal.write_all(if variant == "v ends range" {
+                    b"v"
+                } else {
+                    b"\x1b"
+                })?;
+                session.wait_for(start, b"[NORMAL]")?;
+            }
+            let start = session.output.len();
+            session.terminal.write_all(b"d")?;
+            session.wait_for(start, b"trash:")?;
+            let start = session.output.len();
+            session.terminal.write_all(b"y\r")?;
+            session.wait_for(start, b"Trashed")?;
+            session.finish()?;
+            eprintln!("Checking visual selection {variant}: {}", root.display());
+            ensure!(
+                !root.join("alpha.txt").try_exists()?,
+                "Marked alpha was lost"
+            );
+            ensure!(
+                root.join("bravo.txt").try_exists()? == (variant == "cancel search and normal"),
+                "Wrong range endpoint or marks cleared"
+            );
+            ensure!(
+                fs::read(root.join("charlie.txt"))? == b"charlie.txt",
+                "Shrinking range retained an extra entry"
+            );
+            ensure!(
+                root.join("keep.txt").try_exists()? != (variant == "existing marks"),
+                "Preexisting marks were not preserved"
+            );
+            ensure!(
+                fs::read(root.join("untouched.txt"))? == b"untouched.txt",
+                "Unselected negative control changed"
+            );
+            let expected = if variant == "existing marks" {
+                3
+            } else if variant == "cancel search and normal" {
+                1
+            } else {
+                2
+            };
+            ensure!(trash_infos(&root)?.len() == expected, "Wrong trashed range");
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
+fn mcd_uses_hjkl_and_an_explicit_search_mode() -> Result<()> {
+    let fixture = std::env::temp_dir().join(format!(
+        "mdir-modal-tree-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        for mode in ["motions", "search", "cancel search", "unmatched search"] {
+            let root = fixture.join(mode);
+            fs::create_dir(&root)?;
+            fs::create_dir(root.join("home"))?;
+            fs::create_dir_all(root.join("alpha/one"))?;
+            let unique = format!(
+                "target-{}",
+                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+            );
+            fs::create_dir_all(root.join(&unique).join("two"))?;
+            let marker = root.join("parent-cwd");
+            let mut session = Session::launch("/bin/bash", &root, &marker)?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b[21~")?;
+            session.wait_for(start, b"[TREE]")?;
+            let expected = match mode {
+                "motions" => {
+                    session.terminal.write_all(b"lllh\rq")?;
+                    root.join("alpha")
+                }
+                "search" => {
+                    session
+                        .terminal
+                        .write_all(format!("/{unique}\rll\rq").as_bytes())?;
+                    root.join(&unique).join("two")
+                }
+                "unmatched search" => {
+                    session
+                        .terminal
+                        .write_all(format!("l/not-found-{unique}\r\rq").as_bytes())?;
+                    root.join("alpha")
+                }
+                _ => {
+                    let start = session.output.len();
+                    session
+                        .terminal
+                        .write_all(format!("l/{unique}").as_bytes())?;
+                    session.wait_for(start, b"[TREE SEARCH]")?;
+                    let start = session.output.len();
+                    session.terminal.write_all(b"\x1b")?;
+                    session.wait_for(start, b"[TREE]")?;
+                    session.terminal.write_all(b"\rq")?;
+                    root.join("alpha")
+                }
+            };
+            session.wait_exit()?;
+            eprintln!("Reading modal tree {mode}: {}", marker.display());
+            ensure!(
+                fs::read(marker)? == format!("{}\n", expected.display()).as_bytes(),
+                "Wrong MCD directory for {mode}"
+            );
         }
         Ok(())
     })();

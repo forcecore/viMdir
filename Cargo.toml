@@ -11,3 +11,6 @@ crossterm = "0.29"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
 chrono = "0.4"
 libc = "0.2"
+
+[dev-dependencies]
+vt100 = "0.18"

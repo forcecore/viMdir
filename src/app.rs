@@ -16,7 +16,7 @@ use std::{
     io::{self, IsTerminal, Write},
     path::PathBuf,
     process::Command,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 type Screen = Terminal<CrosstermBackend<io::Stdout>>;
@@ -29,6 +29,7 @@ pub enum Action {
     Mkdir,
     Goto,
     Shell,
+    Command,
     Select,
     Deselect,
 }
@@ -51,7 +52,22 @@ pub enum TreePurpose {
     Destination(InputDialog),
 }
 
+struct VisualSelection {
+    anchor: usize,
+    before: HashSet<PathBuf>,
+}
+
+enum SearchDirection {
+    Forward,
+    Backward,
+}
+
 pub enum Modal {
+    Search {
+        original_search: String,
+        original_cursor: usize,
+        matched: bool,
+    },
     Delete {
         action: DeleteAction,
         targets: Vec<PathBuf>,
@@ -87,7 +103,8 @@ pub struct App {
     pub modal: Option<Modal>,
     pub quit: bool,
     pub log_path: PathBuf,
-    search_at: Instant,
+    visual: Option<VisualSelection>,
+    pending_g: bool,
     back: Vec<PathBuf>,
     forward: Vec<PathBuf>,
     pending: Vec<PathBuf>,
@@ -107,11 +124,12 @@ impl App {
             sort: Sort::Name,
             reverse: false,
             search: String::new(),
-            status: "F1 Help · Alt+C Copy · Alt+M Move · Alt+X Exit to this directory".into(),
+            status: "hjkl move · / search · : commands · ! shell · q exit".into(),
             modal: None,
             quit: false,
             log_path,
-            search_at: Instant::now(),
+            visual: None,
+            pending_g: false,
             back: Vec::new(),
             forward: Vec::new(),
             pending: Vec::new(),
@@ -119,6 +137,7 @@ impl App {
     }
 
     fn refresh(&mut self) -> Result<()> {
+        self.visual = None;
         let path = self.entries.get(self.cursor).map(|e| e.path.clone());
         self.entries = files::list(&self.cwd, self.hidden, self.sort, self.reverse)?;
         self.selected
@@ -141,6 +160,7 @@ impl App {
         self.entries = entries;
         self.cursor = self.entries.iter().position(|e| e.path == old).unwrap_or(0);
         self.selected.clear();
+        self.visual = None;
         self.search.clear();
         self.status = format!("Directory: {}", self.cwd.display());
         Ok(())
@@ -163,6 +183,7 @@ impl App {
     }
 
     pub fn input(&mut self, action: Action) {
+        self.visual = None;
         self.pending = self.targets();
         let (title, text) = match action {
             Action::Copy => (
@@ -191,7 +212,8 @@ impl App {
             }
             Action::Mkdir => ("Create directory", String::new()),
             Action::Goto => ("Change directory", self.cwd.display().to_string() + "/"),
-            Action::Shell => ("Shell command in current directory", String::new()),
+            Action::Shell => ("! Shell command in current directory", String::new()),
+            Action::Command => (": MDIR command (cd, mkdir, q)", String::new()),
             Action::Select => ("Select wildcard (* and ?)", "*".into()),
             Action::Deselect => ("Deselect wildcard (* and ?)", "*".into()),
         };
@@ -230,6 +252,7 @@ impl App {
             Action::Shell => {
                 self.shell_command(terminal, &text)?;
             }
+            Action::Command => return self.command(&text),
             Action::Mkdir => {
                 let path = self.path(&text)?;
                 files::trace("WRITE mkdir", &path)?;
@@ -294,6 +317,7 @@ impl App {
     }
 
     fn confirm_delete(&mut self, action: DeleteAction) -> Result<()> {
+        self.visual = None;
         let targets = self.targets();
         if targets.is_empty() {
             bail!("No entries selected");
@@ -471,6 +495,7 @@ eval "$1""#;
         self.entries = entries;
         self.cursor = 0;
         self.selected.clear();
+        self.visual = None;
         self.search.clear();
         Ok(())
     }
@@ -494,6 +519,7 @@ eval "$1""#;
     }
 
     fn open_tree(&mut self) -> Result<()> {
+        self.visual = None;
         self.modal = Some(Modal::Tree {
             tree: Tree::open(&self.cwd)?,
             purpose: TreePurpose::Navigate,
@@ -543,12 +569,144 @@ eval "$1""#;
         Ok(())
     }
 
+    pub fn mode_label(&self) -> &'static str {
+        match &self.modal {
+            Some(Modal::Search { .. }) => "SEARCH",
+            Some(Modal::Input(input)) => match input.action {
+                Action::Command => "COMMAND",
+                Action::Shell => "SHELL",
+                _ => "INPUT",
+            },
+            Some(Modal::Tree { tree, .. }) if tree.searching() => "TREE SEARCH",
+            Some(Modal::Tree { .. }) => "TREE",
+            Some(Modal::Delete { .. }) => "CONFIRM",
+            Some(Modal::View { .. }) => "VIEW",
+            Some(Modal::Menu { .. }) => "MENU",
+            None if self.visual.is_some() => "VISUAL",
+            None if self.pending_g => "NORMAL g",
+            None => "NORMAL",
+        }
+    }
+
+    fn command(&mut self, text: &str) -> Result<()> {
+        let text = text.trim_start();
+        let end = text.find(char::is_whitespace).unwrap_or(text.len());
+        let name = &text[..end];
+        let argument = text[end..].trim();
+        // Colon arguments are literal paths, optionally enclosed in matching quotes.
+        // They are never evaluated as shell code.
+        let argument = if let Some(quote @ ('\'' | '"')) = argument.chars().next() {
+            if argument.len() < 2 || !argument.ends_with(quote) {
+                bail!("Unclosed quoted path for :{name}");
+            }
+            &argument[quote.len_utf8()..argument.len() - quote.len_utf8()]
+        } else {
+            argument
+        };
+        match name {
+            "cd" => {
+                let path = self.path(if argument.is_empty() { "~" } else { argument })?;
+                self.navigate(path)
+            }
+            "mkdir" => {
+                if argument.is_empty() {
+                    bail!(":mkdir requires a directory name");
+                }
+                let path = self.path(argument)?;
+                files::trace("WRITE mkdir", &path)?;
+                fs::create_dir(&path)?;
+                self.refresh()?;
+                self.status = format!("Created directory: {}", path.display());
+                Ok(())
+            }
+            "q" if argument.is_empty() => {
+                self.quit = true;
+                Ok(())
+            }
+            "q" => bail!(":q does not accept arguments"),
+            _ => bail!("Unknown MDIR command :{name}; supported commands: cd, mkdir, q"),
+        }
+    }
+
+    fn start_search(&mut self) {
+        self.visual = None;
+        self.modal = Some(Modal::Search {
+            original_search: std::mem::take(&mut self.search),
+            original_cursor: self.cursor,
+            matched: true,
+        });
+        self.status = "Type to search · Enter accepts · Esc cancels".into();
+    }
+
+    fn update_visual_selection(&mut self) {
+        let Some(visual) = &self.visual else {
+            return;
+        };
+        self.selected = visual.before.clone();
+        let first = visual.anchor.min(self.cursor);
+        let last = visual.anchor.max(self.cursor);
+        for entry in self
+            .entries
+            .iter()
+            .take(last + 1)
+            .skip(first)
+            .filter(|e| !e.parent)
+        {
+            self.selected.insert(entry.path.clone());
+        }
+    }
+
     fn key(&mut self, key: KeyEvent, terminal: &mut Screen) -> Result<()> {
         if key.kind == KeyEventKind::Release {
             return Ok(());
         }
         if let Some(modal) = self.modal.take() {
             match modal {
+                Modal::Search {
+                    original_search,
+                    original_cursor,
+                    mut matched,
+                } => {
+                    match key.code {
+                        K::Esc => {
+                            self.search = original_search;
+                            self.cursor = original_cursor;
+                            self.status = "Search cancelled".into();
+                            return Ok(());
+                        }
+                        K::Enter => {
+                            self.status = if matched {
+                                "Search accepted · n/N next/previous match".into()
+                            } else {
+                                format!("No match: {}", self.search)
+                            };
+                            return Ok(());
+                        }
+                        K::Backspace => {
+                            self.search.pop();
+                        }
+                        K::Char('u') if key.modifiers.contains(M::CONTROL) => self.search.clear(),
+                        K::Char(c) if !key.modifiers.intersects(M::CONTROL | M::ALT) => {
+                            self.search.push(c)
+                        }
+                        _ => {}
+                    }
+                    if self.search.is_empty() {
+                        matched = true;
+                        self.cursor = original_cursor;
+                        self.status = "Search cleared".into();
+                    } else {
+                        matched = self.find_first();
+                        if !matched {
+                            self.cursor = original_cursor;
+                        }
+                    }
+                    self.modal = Some(Modal::Search {
+                        original_search,
+                        original_cursor,
+                        matched,
+                    });
+                }
                 Modal::Delete {
                     action,
                     targets,
@@ -652,14 +810,14 @@ eval "$1""#;
                         .min(u16::MAX as usize) as u16;
                     match key.code {
                         K::Esc | K::F(3) | K::Char('q') => return Ok(()),
-                        K::Down => offset = offset.saturating_add(1).min(max),
-                        K::Up => offset = offset.saturating_sub(1),
+                        K::Down | K::Char('j') => offset = offset.saturating_add(1).min(max),
+                        K::Up | K::Char('k') => offset = offset.saturating_sub(1),
                         K::PageDown | K::Char(' ') => {
                             offset = offset.saturating_add(self.rows as u16).min(max)
                         }
                         K::PageUp => offset = offset.saturating_sub(self.rows as u16),
-                        K::Home => offset = 0,
-                        K::End => offset = max,
+                        K::Home | K::Char('g') => offset = 0,
+                        K::End | K::Char('G') => offset = max,
                         _ => {}
                     }
                     self.modal = Some(Modal::View {
@@ -671,8 +829,10 @@ eval "$1""#;
                 Modal::Menu { mut cursor } => {
                     match key.code {
                         K::Esc | K::F(12) => return Ok(()),
-                        K::Down => cursor = (cursor + 1) % ui::MENU.len(),
-                        K::Up => cursor = (cursor + ui::MENU.len() - 1) % ui::MENU.len(),
+                        K::Down | K::Char('j') => cursor = (cursor + 1) % ui::MENU.len(),
+                        K::Up | K::Char('k') => {
+                            cursor = (cursor + ui::MENU.len() - 1) % ui::MENU.len()
+                        }
                         K::Enter => return self.menu_action(cursor),
                         _ => {}
                     }
@@ -680,6 +840,14 @@ eval "$1""#;
                 }
             }
             return Ok(());
+        }
+        if self.pending_g {
+            self.pending_g = false;
+            if key.code == K::Char('g') && !key.modifiers.intersects(M::ALT | M::CONTROL) {
+                self.cursor = 0;
+                self.update_visual_selection();
+                return Ok(());
+            }
         }
         if key.modifiers.contains(M::ALT) {
             match key.code {
@@ -715,8 +883,6 @@ eval "$1""#;
                 }
                 K::Char('u' | 'U') => self.toggle_all(),
                 K::Char(c @ '1'..='6') => self.columns = c.to_digit(10).unwrap() as usize,
-                K::Left => self.history(true)?,
-                K::Right => self.history(false)?,
                 _ => {}
             }
             return Ok(());
@@ -725,8 +891,19 @@ eval "$1""#;
             match key.code {
                 K::Char('q') => self.quit = true,
                 K::Char('a') => self.toggle_all(),
-                K::Char('u') => self.invert(),
-                K::Char('l') => self.find_next(),
+                K::Char('u') => {
+                    self.cursor = self.cursor.saturating_sub((self.rows / 2).max(1));
+                    self.update_visual_selection();
+                }
+                K::Char('d') => {
+                    self.cursor = (self.cursor + (self.rows / 2).max(1))
+                        .min(self.entries.len().saturating_sub(1));
+                    self.update_visual_selection();
+                }
+                K::Char('l') => {
+                    self.find_match(SearchDirection::Forward);
+                    self.update_visual_selection();
+                }
                 K::Char('r') => self.refresh()?,
                 _ => {}
             }
@@ -734,14 +911,35 @@ eval "$1""#;
         }
         let last = self.entries.len().saturating_sub(1);
         match key.code {
-            K::Up => self.cursor = self.cursor.saturating_sub(1),
-            K::Down => self.cursor = (self.cursor + 1).min(last),
-            K::Left => self.cursor = self.cursor.saturating_sub(self.rows),
-            K::Right => self.cursor = (self.cursor + self.rows).min(last),
+            K::Up | K::Char('k') => self.cursor = self.cursor.saturating_sub(1),
+            K::Down | K::Char('j') => self.cursor = (self.cursor + 1).min(last),
+            K::Left | K::Char('h') => self.cursor = self.cursor.saturating_sub(self.rows),
+            K::Right | K::Char('l') => self.cursor = (self.cursor + self.rows).min(last),
             K::PageUp => self.cursor = self.cursor.saturating_sub(self.rows * self.columns),
             K::PageDown => self.cursor = (self.cursor + self.rows * self.columns).min(last),
             K::Home => self.cursor = 0,
-            K::End => self.cursor = last,
+            K::End | K::Char('G') => self.cursor = last,
+            K::Char('g') => self.pending_g = true,
+            K::Char('H') => self.history(true)?,
+            K::Char('L') => self.history(false)?,
+            K::Char('n') => self.find_match(SearchDirection::Forward),
+            K::Char('N') => self.find_match(SearchDirection::Backward),
+            K::Char('c') => self.input(Action::Copy),
+            K::Char('m') => self.input(Action::Move),
+            K::Char('r') => self.input(Action::Rename),
+            K::Char('d') => self.confirm_delete(DeleteAction::Trash)?,
+            K::Char('D') => self.confirm_delete(DeleteAction::Permanent)?,
+            K::Char('q') => self.quit = true,
+            K::Char('v') => {
+                if self.visual.is_some() {
+                    self.visual = None;
+                } else {
+                    self.visual = Some(VisualSelection {
+                        anchor: self.cursor,
+                        before: self.selected.clone(),
+                    });
+                }
+            }
             K::Enter | K::Tab => {
                 if let Some(entry) = self.entries.get(self.cursor) {
                     if entry.directory {
@@ -752,18 +950,13 @@ eval "$1""#;
                 }
             }
             K::Char('.') => {
-                if let Some(parent) = self.cwd.parent() {
-                    self.navigate(parent.to_path_buf())?;
-                }
-            }
-            K::Backspace if self.search.is_empty() => {
-                if let Some(parent) = self.cwd.parent() {
-                    self.navigate(parent.to_path_buf())?;
-                }
+                self.hidden = !self.hidden;
+                self.refresh()?;
             }
             K::Backspace => {
-                self.search.pop();
-                self.find_first();
+                if let Some(parent) = self.cwd.parent() {
+                    self.navigate(parent.to_path_buf())?;
+                }
             }
             K::Char('\\') => self.navigate(PathBuf::from("/"))?,
             K::Char('~' | '|') => {
@@ -771,6 +964,7 @@ eval "$1""#;
                 self.navigate(path)?;
             }
             K::Char(' ') => {
+                self.visual = None;
                 if let Some(entry) = self.entries.get(self.cursor).filter(|e| !e.parent) {
                     if !self.selected.remove(&entry.path) {
                         self.selected.insert(entry.path.clone());
@@ -781,7 +975,9 @@ eval "$1""#;
             K::Char('*') => self.invert(),
             K::Char('+') => self.input(Action::Select),
             K::Char('-') => self.input(Action::Deselect),
-            K::Char('/' | '?') => self.input(Action::Shell),
+            K::Char('/') => self.start_search(),
+            K::Char(':') => self.input(Action::Command),
+            K::Char('!') => self.input(Action::Shell),
             K::Insert => self.input(Action::Copy),
             K::Delete if key.modifiers.contains(M::SHIFT) => {
                 self.confirm_delete(DeleteAction::Permanent)?
@@ -807,52 +1003,59 @@ eval "$1""#;
                 }
             }
             K::F(10) => self.open_tree()?,
-            K::F(11) => self.input(Action::Goto),
             K::F(12) => self.modal = Some(Modal::Menu { cursor: 0 }),
             K::Esc => {
-                self.search.clear();
-                self.selected.clear();
-                self.status = "Selection and search cleared".into();
-            }
-            K::Char(c) => {
-                if self.search_at.elapsed() > Duration::from_secs(2) {
+                if self.visual.take().is_none() {
                     self.search.clear();
                 }
-                self.search_at = Instant::now();
-                self.search.push(c);
-                self.find_first();
+                self.status = "Normal mode · marks preserved".into();
             }
             _ => {}
         }
+        self.update_visual_selection();
         Ok(())
     }
 
-    fn find_first(&mut self) {
-        let prefix = self.search.to_lowercase();
+    fn find_first(&mut self) -> bool {
+        if self.search.is_empty() {
+            return false;
+        }
+        let pattern = self.search.to_lowercase();
         if let Some(index) = self
             .entries
             .iter()
-            .position(|e| e.name.to_lowercase().starts_with(&prefix))
+            .position(|e| !e.parent && e.name.to_lowercase().contains(&pattern))
         {
             self.cursor = index;
+            self.status = "Search match".into();
+            true
         } else {
             self.status = format!("No match: {}", self.search);
+            false
         }
     }
-    fn find_next(&mut self) {
-        if self.entries.is_empty() {
+
+    fn find_match(&mut self, direction: SearchDirection) {
+        if self.entries.is_empty() || self.search.is_empty() {
             return;
         }
-        let prefix = self.search.to_lowercase();
-        for delta in 1..=self.entries.len() {
-            let index = (self.cursor + delta) % self.entries.len();
-            if self.entries[index].name.to_lowercase().starts_with(&prefix) {
+        let pattern = self.search.to_lowercase();
+        let count = self.entries.len();
+        for delta in 1..=count {
+            let index = match direction {
+                SearchDirection::Forward => (self.cursor + delta) % count,
+                SearchDirection::Backward => (self.cursor + count - delta % count) % count,
+            };
+            let entry = &self.entries[index];
+            if !entry.parent && entry.name.to_lowercase().contains(&pattern) {
                 self.cursor = index;
-                break;
+                return;
             }
         }
+        self.status = format!("No match: {}", self.search);
     }
     fn toggle_all(&mut self) {
+        self.visual = None;
         if self.selected.is_empty() {
             self.selected = self
                 .entries
@@ -865,6 +1068,7 @@ eval "$1""#;
         }
     }
     fn invert(&mut self) {
+        self.visual = None;
         for entry in self.entries.iter().filter(|e| !e.parent) {
             if !self.selected.remove(&entry.path) {
                 self.selected.insert(entry.path.clone());
@@ -915,7 +1119,7 @@ pub fn run() -> Result<()> {
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
             println!(
-                "mdir [DIRECTORY] [--cwd-file FILE]\n\nMDIR-style terminal file manager. Alt+X / Ctrl+Q exits. F1 shows help.\nSource shell/mdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit."
+                "mdir [DIRECTORY] [--cwd-file FILE]\n\nModal terminal file manager. q / Alt+X / Ctrl+Q exits. F1 shows help.\n/ searches; : opens MDIR commands; ! runs shell commands.\nSource shell/mdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit."
             );
             return Ok(());
         }
