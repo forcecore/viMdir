@@ -1,11 +1,11 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::{
     ffi::CString,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::{
         ffi::OsStrExt,
-        fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     },
     path::{Path, PathBuf},
     sync::Mutex,
@@ -97,11 +97,7 @@ pub fn list(path: &Path, hidden: bool, sort: Sort, reverse: bool) -> Result<Vec<
                 Sort::Modified => a.modified.cmp(&b.modified),
             }
             .then_with(|| a.path.cmp(&b.path));
-            if reverse {
-                order.reverse()
-            } else {
-                order
-            }
+            if reverse { order.reverse() } else { order }
         })
     });
     if let Some(parent) = path.parent() {

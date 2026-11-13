@@ -1,10 +1,10 @@
 use crate::app::{App, Modal};
 use ratatui::{
+    Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear, Paragraph},
-    Frame,
 };
 
 const BLUE: Color = Color::Rgb(0, 0, 128);
