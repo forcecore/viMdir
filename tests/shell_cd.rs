@@ -1,4 +1,4 @@
-//! Drives the real binary and shell function through a PTY; checks the parent shell's cwd.
+//! Drives the real binary through a PTY; checks shell cwd and file deletion against the filesystem.
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs::{self, File},
@@ -236,5 +236,86 @@ fn shell_cd_updates_browser_and_parent_shell() -> Result<()> {
         Ok(())
     })();
     fs::remove_dir_all(&root).context("Clean up regression fixtures")?;
+    result
+}
+
+#[test]
+fn deletion_confirms_current_or_marked_files_and_preserves_cancelled_files() -> Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "mdir-delete-regression-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        fs::create_dir(root.join("home"))?;
+        let keys: &[(&str, &[u8])] = &[
+            ("Delete", b"\x1b[3~"),
+            ("F8", b"\x1b[19~"),
+            ("Alt+D", b"\x1bd"),
+        ];
+        // Cancellation controls verify that reaching the dialog alone cannot delete files.
+        let confirmations: &[(&str, &[u8])] = &[
+            ("Yes", b"y\r"),
+            ("default Cancel", b"\r"),
+            ("Esc after Yes", b"y\x1b"),
+        ];
+        for (key_name, key) in keys {
+            for marked in [false, true] {
+                for (choice, confirmation) in confirmations {
+                    for name in ["alpha.txt", "bravo.txt", "keep.txt"] {
+                        fs::write(root.join(name), name)?;
+                    }
+                    let marker = root.join("parent-cwd");
+                    let mut session = Session::launch("/bin/bash", &root, &marker)?;
+                    session.terminal.write_all(b"alpha")?;
+                    if marked {
+                        session.terminal.write_all(b"  ")?;
+                    }
+                    let start = session.output.len();
+                    session.terminal.write_all(key)?;
+                    session.wait_for(start, b"Permanently delete ")?;
+                    ensure!(
+                        root.join("alpha.txt").exists() && root.join("bravo.txt").exists(),
+                        "Dialog must not delete before confirmation"
+                    );
+                    let start = session.output.len();
+                    session.terminal.write_all(confirmation)?;
+                    session.wait_for(
+                        start,
+                        if *choice == "Yes" {
+                            b"Deleted"
+                        } else {
+                            b"cancelled"
+                        },
+                    )?;
+                    session.finish()?;
+                    let delete = *choice == "Yes";
+                    eprintln!("Checking {} alpha.txt, bravo.txt, keep.txt", root.display());
+                    ensure!(
+                        root.join("alpha.txt").exists() != delete,
+                        "Current/marked file: {key_name}, marked={marked}, {choice}"
+                    );
+                    ensure!(
+                        root.join("bravo.txt").exists() != (delete && marked),
+                        "Second file: {key_name}, marked={marked}, {choice}"
+                    );
+                    ensure!(
+                        fs::read(root.join("keep.txt"))? == b"keep.txt",
+                        "Unselected file must survive"
+                    );
+                    if !delete {
+                        ensure!(
+                            fs::read(root.join("alpha.txt"))? == b"alpha.txt",
+                            "Cancel must preserve file contents"
+                        );
+                    }
+                    eprintln!("PASS {key_name}, marked={marked}, {choice}");
+                }
+            }
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(&root).context("Clean up deletion fixtures")?;
     result
 }

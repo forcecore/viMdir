@@ -29,12 +29,15 @@ pub enum Action {
     Mkdir,
     Goto,
     Shell,
-    Delete,
     Select,
     Deselect,
 }
 
 pub enum Modal {
+    Delete {
+        targets: Vec<PathBuf>,
+        confirm: bool,
+    },
     Tree(Tree),
     Input {
         action: Action,
@@ -171,10 +174,6 @@ impl App {
             Action::Mkdir => ("Create directory", String::new()),
             Action::Goto => ("Change directory", self.cwd.display().to_string() + "/"),
             Action::Shell => ("Shell command in current directory", String::new()),
-            Action::Delete => (
-                "Permanently delete marked/current entries: type DELETE",
-                String::new(),
-            ),
             Action::Select => ("Select wildcard (* and ?)", "*".into()),
             Action::Deselect => ("Deselect wildcard (* and ?)", "*".into()),
         };
@@ -216,22 +215,6 @@ impl App {
                 let path = self.path(&text)?;
                 files::trace("WRITE mkdir", &path)?;
                 fs::create_dir(&path)?;
-            }
-            Action::Delete => {
-                if text != "DELETE" {
-                    bail!("Deletion cancelled: confirmation did not match");
-                }
-                if self.pending.is_empty() {
-                    bail!("No entries selected");
-                }
-                for path in &self.pending {
-                    files::remove(path).with_context(|| {
-                        format!(
-                            "Delete {} (earlier entries may already be deleted)",
-                            path.display()
-                        )
-                    })?;
-                }
             }
             Action::Select | Action::Deselect => {
                 for entry in &self.entries {
@@ -288,6 +271,41 @@ impl App {
         self.selected.clear();
         self.refresh()?;
         self.status = "Done".into();
+        Ok(())
+    }
+
+    fn confirm_delete(&mut self) -> Result<()> {
+        let targets = self.targets();
+        if targets.is_empty() {
+            bail!("No entries selected");
+        }
+        self.modal = Some(Modal::Delete {
+            targets,
+            confirm: false,
+        });
+        Ok(())
+    }
+
+    fn delete(&mut self, targets: Vec<PathBuf>) -> Result<()> {
+        for path in &targets {
+            files::remove(path).with_context(|| {
+                format!(
+                    "Delete {} (earlier entries may already be deleted)",
+                    path.display()
+                )
+            })?;
+        }
+        self.selected.clear();
+        self.refresh()?;
+        self.status = format!(
+            "Deleted {} {}",
+            targets.len(),
+            if targets.len() == 1 {
+                "entry"
+            } else {
+                "entries"
+            }
+        );
         Ok(())
     }
 
@@ -435,7 +453,7 @@ eval "$1""#;
             1 => self.input(Action::Move),
             2 => self.input(Action::Rename),
             3 => self.input(Action::Mkdir),
-            4 => self.input(Action::Delete),
+            4 => self.confirm_delete()?,
             5 => self.viewer()?,
             6 => self.input(Action::Goto),
             7 => self.input(Action::Shell),
@@ -458,6 +476,29 @@ eval "$1""#;
         }
         if let Some(modal) = self.modal.take() {
             match modal {
+                Modal::Delete {
+                    targets,
+                    mut confirm,
+                } => {
+                    match key.code {
+                        K::Esc => {
+                            self.status = "Deletion cancelled".into();
+                            return Ok(());
+                        }
+                        K::Enter => {
+                            if confirm {
+                                return self.delete(targets);
+                            }
+                            self.status = "Deletion cancelled".into();
+                            return Ok(());
+                        }
+                        K::Left | K::Right | K::Tab | K::BackTab => confirm = !confirm,
+                        K::Char('y' | 'Y') => confirm = true,
+                        K::Char('n' | 'N') => confirm = false,
+                        _ => {}
+                    }
+                    self.modal = Some(Modal::Delete { targets, confirm });
+                }
                 Modal::Tree(mut tree) => {
                     let result = tree.key(key, self.rows);
                     match result {
@@ -543,7 +584,7 @@ eval "$1""#;
                 K::Char('x' | 'X') => self.quit = true,
                 K::Char('c' | 'C') => self.input(Action::Copy),
                 K::Char('m' | 'M') => self.input(Action::Move),
-                K::Char('d' | 'D') => self.input(Action::Delete),
+                K::Char('d' | 'D') => self.confirm_delete()?,
                 K::Char('r' | 'R') => self.input(Action::Rename),
                 K::Char('v' | 'V') => self.viewer()?,
                 K::Char('z' | 'Z') => {
@@ -640,7 +681,7 @@ eval "$1""#;
             K::Char('-') => self.input(Action::Deselect),
             K::Char('/' | '?') => self.input(Action::Shell),
             K::Insert => self.input(Action::Copy),
-            K::Delete | K::F(8) => self.input(Action::Delete),
+            K::Delete | K::F(8) => self.confirm_delete()?,
             K::F(1) => self.view("MDIR help".into(), ui::HELP.into()),
             K::F(2) => self.input(Action::Rename),
             K::F(3) => self.viewer()?,

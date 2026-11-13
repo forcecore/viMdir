@@ -51,7 +51,7 @@ function can change the parent shell's directory. `mdir --help` lists CLI option
 | Alt+M / F6 | Move |
 | Alt+R / F2 | Rename current entry |
 | F7 | Create directory |
-| Alt+D / F8 / Delete | Permanent delete, with typed confirmation |
+| Alt+D / F8 / Delete | Permanent delete, with Yes/Cancel confirmation |
 | Alt+V / F3, F4, F9 | Viewer, external editor, information |
 | Alt+1 through Alt+6 | Column count (adapted to terminal width) |
 | Alt+N / E / S / T | Sort by name / extension / size / modified |
@@ -93,7 +93,10 @@ Rename always applies to the current entry. Copy/move accept an existing target
 directory, or a new filename for a single entry. Existing targets are refused,
 including dangling symlinks. Directory copies preserve symlinks without following
 them. Moves use Linux's atomic no-replace rename; across filesystems, use copy,
-verify, then delete. Delete is permanent and requires typing `DELETE`.
+verify, then delete. Delete is permanent. The confirmation lists affected entries and defaults to
+Cancel. Press Y (or use arrows/Tab) to select **Yes**, then Enter to
+confirm. Esc cancels; Enter on the default Cancel leaves files untouched.
+Deleting a directory includes all of its contents.
 
 Operations run in the foreground. An error can leave partial work; the error
 message and operation log identify paths. No automatic retries or rollback.
@@ -142,7 +145,9 @@ The shell-directory regression test drives the real executable and shell wrapper
 through a pseudo-terminal under Bash, Zsh, and `/bin/sh`. It checks both the next
 command's working directory and the parent shell's directory after quitting,
 including failed `cd` and subshell negative controls. These shells must be
-installed to run it. Fixtures are disposable and removed afterward.
+installed to run it. Deletion tests cover current and marked files through Delete,
+F8, and Alt+D, with default-Cancel and Esc negative controls and an untouched
+unselected file. Fixtures are disposable and removed afterward.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.

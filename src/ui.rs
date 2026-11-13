@@ -25,7 +25,7 @@ pub const MENU: &[&str] = &[
     "MCD directory tree     F10",
 ];
 
-pub const HELP: &str = "MDIR · Rust edition\n\nNAVIGATION\n  Up/Down             Previous/next entry\n  Left/Right          Previous/next column\n  Home/End            First/last entry\n  PgUp/PgDn           Previous/next page\n  Enter / Tab         Enter directory or view file\n  . / Backspace       Parent (Backspace edits an active search)\n  \\                   Root directory\n  ~ / |               Home directory\n  F10                 MCD directory tree\n  F11                 Change directory (supports ~/ paths)\n  Alt+Left/Right      Back/forward directory history\n  Type a name         Prefix search; resets after two seconds\n  Ctrl+L              Next prefix match\n\nSELECTION AND FILES\n  Space               Mark/unmark and advance\n  Alt+U / Ctrl+A      Select all / clear all\n  * / Ctrl+U          Invert selection\n  + / -               Select/deselect by wildcard (* and ?)\n  Alt+C / Insert      Copy marked entries, or current entry\n  Alt+M / F6          Move marked entries, or current entry\n  Alt+R / F2          Rename current entry\n  F7                  Create directory\n  Alt+D / F8 / Del    Permanently delete; type DELETE to confirm\n  Alt+V / F3          View text (UTF-8 replacement, max 2 MiB)\n  F4                  Edit with $EDITOR (executable path), or vi\n  F9                  File information\n\nDISPLAY\n  Alt+1..6            Number of columns\n  Alt+N/E/S/T         Sort by name/extension/size/modified\n  Alt+-              Reverse sort (directories remain first)\n  Alt+Z               Show/hide dotfiles\n  F5 / Ctrl+R         Refresh\n  F12                 Command menu\n  / or ?              Run a shell command in this directory\n  Esc                 Close dialog or clear selection/search\n  Ctrl+U in input     Clear input; Backspace edits; Enter accepts\n  Alt+X / Ctrl+Q      Exit to shell in this directory*\n\n* Source shell/mdir.sh for shell directory integration.\n\nExisting destinations are never overwritten. Directory copies do not\nfollow symlinks. Moves within a filesystem are atomic; moves across\nfilesystems require copy then delete. Operations run in the foreground.\nFailures may leave partial copies: inspect the error and operation log.\n\nThis is a new implementation inspired by MDIR and LinM. It does not\nrun DOS programs or yet implement archives or FTP/SFTP.\n\nMCD: Up/Down select; Right/+ expands; Left/- collapses; Left on a\nclosed branch or . moves to parent; Enter chooses; Esc cancels.\nType to find in expanded branches; Ctrl+L/Space finds next.\nF2/F5 reloads a branch; Home/End and PgUp/PgDn navigate.\nDot-directories are included; symlinks are excluded to prevent cycles.\n\nViewer: Up/Down, PgUp/PgDn, Home/End; Esc or q closes.";
+pub const HELP: &str = "MDIR · Rust edition\n\nNAVIGATION\n  Up/Down             Previous/next entry\n  Left/Right          Previous/next column\n  Home/End            First/last entry\n  PgUp/PgDn           Previous/next page\n  Enter / Tab         Enter directory or view file\n  . / Backspace       Parent (Backspace edits an active search)\n  \\                   Root directory\n  ~ / |               Home directory\n  F10                 MCD directory tree\n  F11                 Change directory (supports ~/ paths)\n  Alt+Left/Right      Back/forward directory history\n  Type a name         Prefix search; resets after two seconds\n  Ctrl+L              Next prefix match\n\nSELECTION AND FILES\n  Space               Mark/unmark and advance\n  Alt+U / Ctrl+A      Select all / clear all\n  * / Ctrl+U          Invert selection\n  + / -               Select/deselect by wildcard (* and ?)\n  Alt+C / Insert      Copy marked entries, or current entry\n  Alt+M / F6          Move marked entries, or current entry\n  Alt+R / F2          Rename current entry\n  F7                  Create directory\n  Alt+D / F8 / Del    Delete; choose Yes, then Enter to confirm\n  Alt+V / F3          View text (UTF-8 replacement, max 2 MiB)\n  F4                  Edit with $EDITOR (executable path), or vi\n  F9                  File information\n\nDISPLAY\n  Alt+1..6            Number of columns\n  Alt+N/E/S/T         Sort by name/extension/size/modified\n  Alt+-              Reverse sort (directories remain first)\n  Alt+Z               Show/hide dotfiles\n  F5 / Ctrl+R         Refresh\n  F12                 Command menu\n  / or ?              Run a shell command in this directory\n  Esc                 Close dialog or clear selection/search\n  Ctrl+U in input     Clear input; Backspace edits; Enter accepts\n  Alt+X / Ctrl+Q      Exit to shell in this directory*\n\n* Source shell/mdir.sh for shell directory integration.\n\nExisting destinations are never overwritten. Directory copies do not\nfollow symlinks. Moves within a filesystem are atomic; moves across\nfilesystems require copy then delete. Operations run in the foreground.\nFailures may leave partial copies: inspect the error and operation log.\n\nThis is a new implementation inspired by MDIR and LinM. It does not\nrun DOS programs or yet implement archives or FTP/SFTP.\n\nMCD: Up/Down select; Right/+ expands; Left/- collapses; Left on a\nclosed branch or . moves to parent; Enter chooses; Esc cancels.\nType to find in expanded branches; Ctrl+L/Space finds next.\nF2/F5 reloads a branch; Home/End and PgUp/PgDn navigate.\nDot-directories are included; symlinks are excluded to prevent cycles.\n\nViewer: Up/Down, PgUp/PgDn, Home/End; Esc or q closes.";
 
 fn base() -> Style {
     Style::default().fg(WHITE).bg(BLUE)
@@ -187,6 +187,83 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
     if let Some(modal) = &app.modal {
         match modal {
+            Modal::Delete { targets, confirm } => {
+                let height = (targets.len().min(8) as u16 + 7).min(area.height.saturating_sub(2));
+                let popup = centered(area, area.width.saturating_sub(4).min(90), height);
+                frame.render_widget(Clear, popup);
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Double)
+                    .title(" Delete confirmation ")
+                    .style(base());
+                let inner = block.inner(popup);
+                frame.render_widget(block, popup);
+                let regions = Layout::vertical([
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                    Constraint::Length(1),
+                    Constraint::Length(2),
+                ])
+                .split(inner);
+                frame.render_widget(
+                    Paragraph::new(format!(
+                        "Permanently delete {} {}?",
+                        targets.len(),
+                        if targets.len() == 1 {
+                            "entry"
+                        } else {
+                            "entries"
+                        }
+                    ))
+                    .style(base().fg(Color::Yellow)),
+                    regions[0],
+                );
+                let visible = regions[1].height as usize;
+                let count = if targets.len() > visible {
+                    visible.saturating_sub(1)
+                } else {
+                    targets.len()
+                };
+                let mut names: Vec<_> = targets
+                    .iter()
+                    .take(count)
+                    .map(|path| {
+                        Line::from(format!(
+                            "  {}",
+                            path.file_name()
+                                .unwrap_or(path.as_os_str())
+                                .to_string_lossy()
+                        ))
+                    })
+                    .collect();
+                if count < targets.len() {
+                    names.push(Line::from(format!(
+                        "  … and {} more",
+                        targets.len() - count
+                    )));
+                }
+                frame.render_widget(Paragraph::new(names).style(base()), regions[1]);
+                let buttons = Line::from(vec![
+                    Span::styled(
+                        " [ Yes ] ",
+                        if *confirm {
+                            bar().add_modifier(Modifier::BOLD)
+                        } else {
+                            base()
+                        },
+                    ),
+                    Span::styled(
+                        " [ Cancel ] ",
+                        if *confirm {
+                            base()
+                        } else {
+                            bar().add_modifier(Modifier::BOLD)
+                        },
+                    ),
+                ]);
+                frame.render_widget(Paragraph::new(buttons), regions[2]);
+                frame.render_widget(Paragraph::new("Y/N or ←→/Tab choose · Enter accept · Esc cancel\nDirectories include all contents.").style(base().fg(Color::Yellow)), regions[3]);
+            }
             Modal::Tree(tree) => draw_tree(frame, tree),
             Modal::Input { title, text, .. } => {
                 let popup = centered(area, area.width.saturating_sub(8).min(100), 7);
