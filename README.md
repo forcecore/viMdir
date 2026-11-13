@@ -73,7 +73,7 @@ Search mode edits the query with Backspace or Ctrl+U. Enter accepts it and
 returns to Normal mode; Esc restores the previous cursor and query without
 changing marked files. A query with no match reports that and restores its starting
 cursor. Matching filenames are underlined. Search does not hide
-nonmatching entries. In Visual mode, the range includes the anchor and current
+nonmatching entries in uncapped directories; capped-directory results are described below. In Visual mode, the range includes the anchor and current
 entry, excludes `..`, and adds to any preexisting marks. Press `v` or Esc to
 finish the range while keeping its marks.
 
@@ -100,6 +100,36 @@ These are literal paths, with `~/` expansion; colon commands do not evaluate
 shell code, expand variables, or implement shell flags. Unknown commands and
 extra arguments to `:q` are errors. Use `!` for actual shell commands.
 
+## Large and slow directories
+
+The main browser and F9 destination browser read directories on a background
+thread. An ASCII `- \ | /` spinner runs in the status bar; after one second it
+shows `reading dir PATH`. No loading popup interrupts navigation. Esc cancels a
+pending navigation without changing cwd or history; `q`/Ctrl+Q exits the main
+browser even during startup. File actions are blocked until the listing is ready.
+
+Each listing retains at most **5,000 real entries**, plus `..`. At the cap, the
+status bar shows **LIMIT 5000** and recommends `/` search. The initial listing
+contains the first entries returned by the filesystem, then sorts that bounded
+set; it is not the globally first 5,000 by name, size, or date. Counts, totals,
+and select-all apply to the displayed set.
+
+In a capped directory, `/` scans names throughout the directory and displays
+matching entries, including entries omitted from the initial listing. Metadata
+is read only for matching entries. Results are also capped at 5,000; refine the
+query if the warning remains. Hidden-file visibility still applies. Enter accepts
+the results, `n`/`N` moves among them, and Normal-mode Esc clears the query and
+reloads the initial listing. Esc while editing search restores the prior view,
+cursor, and query. Marks survive searches and still apply to operations even
+when their files are outside the current results. Small-directory search keeps
+nonmatching entries visible as before.
+
+Reads share one worker, with at most one queued request per open browser.
+Cancellation discards late results and stops reads between filesystem calls.
+A blocked kernel filesystem call must return before the worker can read another
+directory; the UI can still redraw, cancel, or quit. There is no disk-wide index
+or complete filename cache. MCD remains a separate, synchronous tree browser.
+
 ## MCD directory tree
 
 Press **F10** to open the tree with the current directory selected. Its ancestors
@@ -118,7 +148,7 @@ becomes your shell directory when you exit through the shell function.
 Branches load on demand, with dot-directories included. Directory symlinks are
 excluded to prevent loops. The tree is rebuilt around the current directory on
 each opening; it does not scan the entire disk or maintain an on-disk index.
-A limit of 50,000 visible directories produces an explicit error if reached.
+A limit of 5,000 visible directories produces an explicit error if reached.
 Unreadable or vanished branches show an error inside MCD and keep the tree open.
 
 ## File operations
@@ -240,6 +270,10 @@ and remove any partial destination before retrying. For a cleanup error, the
 copy completed: inspect both paths before deciding which remaining source
 entries to remove. Earlier entries in the batch may already have moved.
 
+`[VIMDIR-6]` means a background directory read failed. Check the named path,
+permissions, and mount availability, then refresh or navigate again. Failed
+navigation keeps the previous cwd and history; cancelled results are discarded.
+
 This version implements local browsing, MCD, and file management. Archive
 browsing, FTP/SFTP, DOS execution, configurable program keys, and persistent
 settings are not implemented.
@@ -281,6 +315,14 @@ running `cargo test`. The tests verify pre-copy confirmation, cancellation,
 Unicode/binary payloads, directories, symlinks, cancelled-batch retry, copy
 failure, destination collisions, and source preservation. Fixtures are removed
 afterward.
+
+Loading tests compile `tests/slow_directory.c` with the system C compiler (`cc`)
+as a test-only preload shim. It gates one exact directory read while the real
+binary runs under a PTY, verifying animated ASCII feedback, startup, cancellation,
+stale-result rejection, blocked file actions, and F9 preserving marks and input.
+An ungated directory is the negative control. A separate fixture exceeds the
+entry limit and checks the warning, select-all bound, and beyond-cap search in
+both browsers against actual filesystem copies and the final shell cwd.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.

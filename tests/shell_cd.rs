@@ -32,6 +32,16 @@ impl Session {
         marker: &Path,
         search_path: &std::ffi::OsStr,
     ) -> Result<Self> {
+        Self::launch_with_env(shell, root, marker, search_path, &[])
+    }
+
+    fn launch_with_env(
+        shell: &str,
+        root: &Path,
+        marker: &Path,
+        search_path: &std::ffi::OsStr,
+        environment: &[(&str, &std::ffi::OsStr)],
+    ) -> Result<Self> {
         let (mut master, mut slave) = (-1, -1);
         let size = libc::winsize {
             ws_row: 24,
@@ -78,6 +88,7 @@ exit "$vimdir_result""#,
             .arg(binary)
             .arg(root)
             .arg(marker)
+            .envs(environment.iter().copied())
             .env("TERM", "xterm-256color")
             .env("SHELL", shell)
             .env("HOME", root.join("home"))
@@ -1692,5 +1703,270 @@ fn cross_filesystem_copy_failure_or_collision_preserves_sources() -> Result<()> 
     })();
     fs::remove_dir_all(sources)?;
     fs::remove_dir_all(destinations)?;
+    result
+}
+
+#[test]
+fn slow_directory_shows_ascii_spinner_and_cancels_without_stale_actions() -> Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "vimdir-loading-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing loading fixtures {}", root.display());
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        let slow = root.join("slow");
+        fs::create_dir(&slow)?;
+        fs::write(root.join("keep.txt"), b"negative control: never delete")?;
+        fs::write(slow.join("late.txt"), b"late result")?;
+        let library = root.join("slow-directory.so");
+        let shim = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/slow_directory.c");
+        eprintln!("Reading {}; writing {}", shim.display(), library.display());
+        ensure!(
+            Command::new("cc")
+                .args(["-shared", "-fPIC", "-Wall", "-Werror"])
+                .arg(&shim)
+                .args(["-o"])
+                .arg(&library)
+                .arg("-ldl")
+                .status()?
+                .success(),
+            "Compile directory gate"
+        );
+        let entered = root.join("entered");
+        let release = root.join("release");
+        let marker = root.join("cwd");
+        let search_path = std::env::var_os("PATH").context("PATH missing")?;
+        let mut session = Session::launch_with_env(
+            "/bin/bash",
+            &root,
+            &marker,
+            &search_path,
+            &[
+                ("LD_PRELOAD", library.as_os_str()),
+                ("VIMDIR_PROBE_SLOW_DIR", slow.as_os_str()),
+                ("VIMDIR_PROBE_ENTERED", entered.as_os_str()),
+                ("VIMDIR_PROBE_RELEASE", release.as_os_str()),
+            ],
+        )?;
+        // Negative control: an ordinary read completes while the gate is closed.
+        ensure!(
+            !entered.exists(),
+            "Gate unexpectedly blocked the ordinary directory"
+        );
+        session.terminal.write_all(b"/keep\r")?;
+        let start = session.output.len();
+        session.terminal.write_all(b":cd slow\r")?;
+        session.wait_for(start, b"reading dir ")?;
+        ensure!(
+            entered.exists() && !release.exists(),
+            "Slow read was not actually blocked"
+        );
+        let deadline = Instant::now() + Duration::from_millis(550);
+        while Instant::now() < deadline {
+            session.pump()?;
+            thread::sleep(Duration::from_millis(20));
+        }
+        let phases: BTreeSet<_> = session
+            .frames
+            .iter()
+            .filter(|(position, _)| *position > start)
+            .flat_map(|(_, screen)| screen.lines())
+            .filter_map(|line| {
+                let (prefix, _) = line.split_once(" reading dir ")?;
+                prefix.chars().last()
+            })
+            .collect();
+        ensure!(
+            phases.len() >= 3 && phases.iter().all(|c| "-\\|/".contains(*c)),
+            "Spinner did not animate: {phases:?}"
+        );
+        // These would delete keep.txt if actions were applied to the old listing.
+        session.terminal.write_all(b"Dy\r")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"Directory read cancelled")?;
+        eprintln!("Writing {}", release.display());
+        fs::write(&release, b"release delayed result")?;
+        thread::sleep(Duration::from_millis(200));
+        session.pump()?;
+        ensure!(
+            !session.screen.screen().contents().contains("late.txt"),
+            "Cancelled read replaced the listing"
+        );
+        session.finish()?;
+        eprintln!(
+            "Reading {} and {}",
+            marker.display(),
+            root.join("keep.txt").display()
+        );
+        ensure!(
+            fs::read(&marker)? == format!("{}\n", root.display()).as_bytes(),
+            "Cancelled read changed shell cwd"
+        );
+        ensure!(
+            fs::read(root.join("keep.txt"))? == b"negative control: never delete",
+            "Action ran on stale entries"
+        );
+        // The same gate also exercises the nested F9 browser and startup.
+        eprintln!("Removing {} and {}", release.display(), entered.display());
+        fs::remove_file(&release)?;
+        fs::remove_file(&entered)?;
+        let environment = [
+            ("LD_PRELOAD", library.as_os_str()),
+            ("VIMDIR_PROBE_SLOW_DIR", slow.as_os_str()),
+            ("VIMDIR_PROBE_ENTERED", entered.as_os_str()),
+            ("VIMDIR_PROBE_RELEASE", release.as_os_str()),
+        ];
+        let mut picker =
+            Session::launch_with_env("/bin/bash", &root, &marker, &search_path, &environment)?;
+        picker.terminal.write_all(b"/keep\r c")?; // mark keep.txt, then copy
+        picker.wait_for(0, b"[INPUT]")?;
+        picker.terminal.write_all(b"\x15")?;
+        picker
+            .terminal
+            .write_all(slow.to_str().unwrap().as_bytes())?;
+        let start = picker.output.len();
+        picker.terminal.write_all(b"\x1b[20~")?;
+        picker.wait_for(start, b"reading dir ")?;
+        ensure!(
+            entered.exists() && !release.exists(),
+            "Picker was not blocked"
+        );
+        picker.terminal.write_all(b"\x1b[20~Dy\r")?;
+        thread::sleep(Duration::from_millis(100));
+        picker.pump()?;
+        ensure!(
+            picker.screen.screen().contents().contains("[DESTINATION]"),
+            "Pending picker accepted a stale directory"
+        );
+        let start = picker.output.len();
+        picker.terminal.write_all(b"\x1b")?;
+        picker.wait_for(start, b"[INPUT]")?;
+        ensure!(
+            picker
+                .screen
+                .screen()
+                .contents()
+                .contains(slow.to_str().unwrap()),
+            "Picker changed destination input"
+        );
+        eprintln!("Writing {}", release.display());
+        fs::write(&release, b"release picker")?;
+        let start = picker.output.len();
+        picker.terminal.write_all(b"\x1b")?;
+        picker.wait_for(start, b"1 marked")?;
+        picker.finish()?;
+        ensure!(
+            !slow.join("keep.txt").exists(),
+            "Cancelled picker executed copy"
+        );
+        eprintln!("Removing {} and {}", release.display(), entered.display());
+        fs::remove_file(&release)?;
+        fs::remove_file(&entered)?;
+        let mut startup =
+            Session::launch_with_env("/bin/bash", &slow, &marker, &search_path, &environment)?;
+        startup.wait_for(0, b"reading dir ")?;
+        ensure!(
+            entered.exists(),
+            "Startup did not block in the directory reader"
+        );
+        startup.finish()?; // quitting must not wait for the gated worker
+        Ok(())
+    })();
+    eprintln!("Removing {}", root.display());
+    fs::remove_dir_all(&root)?;
+    result
+}
+
+#[test]
+fn capped_browser_and_f9_search_beyond_the_display_limit() -> Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "vimdir-limit-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing limit fixtures {}", root.display());
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        let large = root.join("large");
+        fs::create_dir(&large)?;
+        for index in 0..5005 {
+            fs::create_dir(large.join(format!("folder-{index:05}")))?;
+        }
+        // Independent enumeration identifies a target beyond the loader's cap.
+        eprintln!("Reading directory {}", large.display());
+        let beyond = fs::read_dir(&large)?
+            .nth(5002)
+            .context("Fixture must exceed cap")??
+            .path();
+        let name = beyond.file_name().unwrap().to_str().unwrap();
+        fs::write(root.join("source.txt"), b"copy payload")?;
+        let marker = root.join("cwd");
+        let mut session = Session::launch("/bin/bash", &root, &marker)?;
+        session.terminal.write_all(b"/source\rc")?;
+        session.wait_for(0, b"[INPUT]")?;
+        session.terminal.write_all(b"\x15")?;
+        session
+            .terminal
+            .write_all(large.to_str().unwrap().as_bytes())?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[20~")?; // F9
+        session.wait_for(start, b"LIMIT 5000")?;
+        let start = session.output.len();
+        session.terminal.write_all(format!("/{name}").as_bytes())?;
+        session.wait_for(start, name.as_bytes())?;
+        // Wait for a completed result, rather than matching the query field.
+        session.wait_for(start, b"Search results")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"LIMIT 5000")?;
+        let start = session.output.len();
+        session.terminal.write_all(format!("/{name}").as_bytes())?;
+        session.wait_for(start, b"Search results")?;
+        session.terminal.write_all(b"\r")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, format!("Directory: {}", beyond.display()).as_bytes())?;
+        session.terminal.write_all(b"\x1b[20~")?;
+        session.wait_for(start, b"[INPUT]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, b"Done")?;
+        eprintln!("Reading {}", beyond.join("source.txt").display());
+        ensure!(
+            fs::read(beyond.join("source.txt"))? == b"copy payload",
+            "F9 did not find the beyond-cap directory"
+        );
+        ensure!(
+            root.join("source.txt").exists(),
+            "Chooser changed the source"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b":cd large\r")?;
+        session.wait_for(start, b"LIMIT 5000")?;
+        // Marks apply only to the displayed entries, and clearing is still usable.
+        let start = session.output.len();
+        session.terminal.write_all(b"\x01")?;
+        session.wait_for(start, b"5000 marked")?;
+        session.terminal.write_all(b"\x01")?;
+        let start = session.output.len();
+        session.terminal.write_all(format!("/{name}").as_bytes())?;
+        session.wait_for(start, b"Search results")?;
+        session.terminal.write_all(b"\r")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, format!("Directory: {}", beyond.display()).as_bytes())?;
+        session.finish()?;
+        eprintln!("Reading {}", marker.display());
+        ensure!(
+            fs::read(&marker)? == format!("{}\n", beyond.display()).as_bytes(),
+            "Main browser could not navigate beyond cap"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing {}", root.display());
+    fs::remove_dir_all(&root)?;
     result
 }
