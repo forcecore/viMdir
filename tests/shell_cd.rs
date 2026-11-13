@@ -1092,3 +1092,300 @@ fn mcd_uses_hjkl_and_an_explicit_search_mode() -> Result<()> {
     fs::remove_dir_all(&fixture)?;
     result
 }
+
+#[test]
+fn f9_browser_picks_or_cancels_copy_move_destinations() -> Result<()> {
+    let fixture = std::env::temp_dir().join(format!(
+        "mdir-f9-picker-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let mut case_index = 0;
+        for (operation, shortcut) in [("copy", b"c"), ("move", b"m")] {
+            for marked in [false, true] {
+                for mode in [
+                    "choose",
+                    "button",
+                    "hidden",
+                    "history",
+                    "cancel",
+                    "cancel button",
+                    "cancel both",
+                    "edit chosen",
+                ] {
+                    if marked && mode == "edit chosen" {
+                        continue;
+                    }
+                    case_index += 1;
+                    let root = fixture.join(format!("case-{case_index}"));
+                    fs::create_dir(&root)?;
+                    fs::create_dir(root.join("home"))?;
+                    let destination = root.join("destination space 한글");
+                    fs::create_dir_all(destination.join("nested"))?;
+                    fs::create_dir(destination.join(".hidden-dir"))?;
+                    fs::write(destination.join("context.txt"), b"context payload")?;
+                    for name in ["alpha.txt", "bravo.txt", "keep.txt"] {
+                        fs::write(root.join(name), name)?;
+                    }
+                    let marker = root.join("parent-cwd");
+                    let mut session = Session::launch("/bin/bash", &root, &marker)?;
+                    session.terminal.write_all(b"/alpha\r")?;
+                    if marked {
+                        session.terminal.write_all(b"  ")?;
+                    }
+                    let start = session.output.len();
+                    session.terminal.write_all(shortcut)?;
+                    session.wait_for(start, b"[INPUT]")?;
+                    let initial = if matches!(mode, "cancel" | "cancel button") && !marked {
+                        destination.join("original-name.txt")
+                    } else if matches!(mode, "cancel" | "cancel button" | "cancel both") {
+                        destination.clone()
+                    } else {
+                        destination.join("not-created/new-file")
+                    };
+                    session.terminal.write_all(b"\x15")?;
+                    session
+                        .terminal
+                        .write_all(initial.to_str().unwrap().as_bytes())?;
+                    let start = session.output.len();
+                    session.terminal.write_all(b"\x1b[20~")?;
+                    session.wait_for(start, b"[DESTINATION]")?;
+                    session.wait_for(start, b"context.txt")?;
+                    ensure!(
+                        session.screen.screen().contents().contains("12Menu"),
+                        "Picker must leave the main footer visible"
+                    );
+                    if mode == "hidden" {
+                        let start = session.output.len();
+                        session.terminal.write_all(b"./hidden-dir\r\r")?;
+                        session.wait_for(start, b".hidden-dir")?;
+                    } else {
+                        // Enter from the list opens the folder, rather than accepting the destination.
+                        let start = session.output.len();
+                        session.terminal.write_all(b"/nested\r\r")?;
+                        session.wait_for(start, b"nested")?;
+                        if mode == "history" {
+                            session.terminal.write_all(b"HL\x7fggj\r")?;
+                        }
+                    }
+                    let start = session.output.len();
+                    if matches!(mode, "cancel" | "cancel button" | "cancel both") {
+                        session.terminal.write_all(if mode == "cancel button" {
+                            b"\t\t\r"
+                        } else {
+                            b"\x1b"
+                        })?;
+                    } else if mode == "button" {
+                        session.terminal.write_all(b"\t\r")?;
+                    } else {
+                        session.terminal.write_all(b"\x1b[20~")?;
+                    }
+                    session.wait_for(start, b"[INPUT]")?;
+                    ensure!(
+                        session.screen.screen().contents().contains("Hidden:off"),
+                        "Picker hidden toggle changed main browser settings"
+                    );
+                    ensure!(
+                        fs::read(root.join("alpha.txt"))? == b"alpha.txt",
+                        "Picker changed source before final acceptance"
+                    );
+                    ensure!(
+                        fs::read(root.join("bravo.txt"))? == b"bravo.txt",
+                        "Picker changed marked source"
+                    );
+                    ensure!(
+                        fs::read_dir(destination.join("nested"))?.next().is_none(),
+                        "Choosing destination executed early"
+                    );
+                    if mode == "edit chosen" {
+                        session.terminal.write_all(b"renamed.txt")?;
+                    }
+                    let start = session.output.len();
+                    if mode == "cancel both" {
+                        session.terminal.write_all(b"\x1b")?;
+                        session.wait_for(start, b"[NORMAL]")?;
+                    } else {
+                        session.terminal.write_all(b"\r")?;
+                        session.wait_for(start, b"Done")?;
+                    }
+                    session.finish()?;
+                    eprintln!(
+                        "Checking F9 {operation}, marked={marked}, {mode}: {}",
+                        root.display()
+                    );
+                    ensure!(
+                        fs::read(&marker)? == format!("{}\n", root.display()).as_bytes(),
+                        "Picker changed source/shell cwd"
+                    );
+                    ensure!(
+                        fs::read(root.join("keep.txt"))? == b"keep.txt",
+                        "Unselected source changed"
+                    );
+                    ensure!(
+                        fs::read(destination.join("context.txt"))? == b"context payload",
+                        "Displayed context file changed"
+                    );
+                    if mode == "cancel both" {
+                        ensure!(
+                            fs::read(root.join("alpha.txt"))? == b"alpha.txt"
+                                && fs::read(root.join("bravo.txt"))? == b"bravo.txt",
+                            "Cancel lost marked sources"
+                        );
+                        ensure!(
+                            fs::read_dir(&destination)?.count() == 3,
+                            "Cancel wrote destination"
+                        );
+                        continue;
+                    }
+                    let directory = if mode == "hidden" {
+                        destination.join(".hidden-dir")
+                    } else if matches!(mode, "cancel" | "cancel button") {
+                        destination.clone()
+                    } else {
+                        destination.join("nested")
+                    };
+                    let single_name = if mode == "edit chosen" {
+                        Some("renamed.txt")
+                    } else if matches!(mode, "cancel" | "cancel button") && !marked {
+                        Some("original-name.txt")
+                    } else {
+                        None
+                    };
+                    let target = directory.join(single_name.unwrap_or("alpha.txt"));
+                    ensure!(
+                        fs::read(target)? == b"alpha.txt",
+                        "Wrong chosen destination or edited filename"
+                    );
+                    ensure!(
+                        root.join("alpha.txt").try_exists()? == (operation == "copy"),
+                        "Wrong source handling"
+                    );
+                    if marked {
+                        ensure!(
+                            fs::read(directory.join("bravo.txt"))? == b"bravo.txt",
+                            "Picker lost marked set"
+                        );
+                        ensure!(
+                            root.join("bravo.txt").try_exists()? == (operation == "copy"),
+                            "Wrong marked move handling"
+                        );
+                    } else {
+                        ensure!(
+                            fs::read(root.join("bravo.txt"))? == b"bravo.txt",
+                            "Unmarked source changed"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
+fn f9_browser_shows_files_but_disables_file_actions() -> Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "mdir-f9-readonly-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        fs::create_dir(root.join("home"))?;
+        let destination = root.join("destination");
+        fs::create_dir(&destination)?;
+        fs::write(destination.join("context.txt"), b"must remain unchanged")?;
+        fs::write(root.join("alpha.txt"), b"source payload")?;
+        let mut session = Session::launch("/bin/bash", &root, &root.join("parent-cwd"))?;
+        let start = session.output.len();
+        session.terminal.write_all(b"/alpha\rc")?;
+        session.wait_for(start, b"[INPUT]")?;
+        session.terminal.write_all(b"\x15")?;
+        session
+            .terminal
+            .write_all(destination.to_str().unwrap().as_bytes())?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[20~")?;
+        session.wait_for(start, b"[DESTINATION]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"/context\r\r")?;
+        session.wait_for(start, b"Files are shown for context")?;
+        let forbidden: &[&[u8]] = &[
+            b"c",
+            b"\x1bc",
+            b"\x1bm",
+            b"\x1bd",
+            b"\x1br",
+            b"\x1bv",
+            b"\x1b[2~",
+            b"+",
+            b"-",
+            b"*",
+            b"\x01",
+            b"m",
+            b"r",
+            b"d",
+            b"D",
+            b"v",
+            b" ",
+            b":",
+            b"!",
+            b"\x1bOQ",
+            b"\x1bOR",
+            b"\x1bOS",
+            b"\x1b[15~",
+            b"\x1b[17~",
+            b"\x1b[18~",
+            b"\x1b[19~",
+            b"\x1b[3~",
+            b"\x1b[3;2~",
+            b"\x1b[21~",
+            b"\x1b[23~",
+            b"\x1b[24~",
+            b"\x12",
+        ];
+        for key in forbidden {
+            let start = session.output.len();
+            session.terminal.write_all(b"/context\r")?;
+            session.wait_for(start, b"Search accepted")?;
+            let start = session.output.len();
+            session.terminal.write_all(key)?;
+            session.wait_for(start, b"File actions are disabled")?;
+            ensure!(
+                !session.screen.screen().contents().contains("[CONFIRM]"),
+                "File action opened a confirmation"
+            );
+        }
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[INPUT]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.finish()?;
+        eprintln!(
+            "Reading source and context after disabled actions: {}",
+            root.display()
+        );
+        ensure!(
+            fs::read(root.join("alpha.txt"))? == b"source payload",
+            "Picker mutated source"
+        );
+        ensure!(
+            fs::read(destination.join("context.txt"))? == b"must remain unchanged",
+            "Picker mutated context file"
+        );
+        ensure!(
+            fs::read_dir(&destination)?.count() == 1,
+            "Picker created or copied an entry"
+        );
+        ensure!(trash_infos(&root)?.is_empty(), "Picker trashed a file");
+        Ok(())
+    })();
+    fs::remove_dir_all(&root)?;
+    result
+}

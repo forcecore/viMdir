@@ -1,4 +1,4 @@
-use crate::app::{Action, App, DeleteAction, Modal, TreePurpose};
+use crate::app::{Action, App, DeleteAction, DirectoryPicker, Modal, PickerFocus, TreePurpose};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -76,8 +76,18 @@ INPUT
   Enter               Accept input
   Esc                 Cancel input
   Ctrl+U / Backspace  Clear / edit text
+  F9 in Copy/Move     Smaller navigation-only destination browser
   F10 in Copy/Move    Choose destination with MCD; Enter fills field
                       Esc in MCD returns to the unchanged field
+
+DESTINATION BROWSER (F9 in Copy/Move)
+  Uses Normal-mode navigation, / search, n/N, . hidden, H/L history
+  Enter               Open highlighted folder; files never open
+  F9                  Fill destination field with current directory
+  Tab / Shift+Tab     Focus Use directory / Cancel / file list
+  Enter on a button   Accept that button
+  Esc / q             Return to the unchanged destination field
+  Rename, view, refresh, mkdir, shell, and file actions are disabled
 
 MCD
   hjkl / arrows       Move up/down, collapse/parent, expand/child
@@ -146,96 +156,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Paragraph::new(path).style(base().fg(Color::Yellow)),
         parts[1],
     );
-    let columns = app.columns.min((area.width as usize / 24).max(1));
-    let regions =
-        Layout::horizontal(vec![Constraint::Ratio(1, columns as u32); columns]).split(parts[2]);
-    app.rows = parts[2].height.saturating_sub(2).max(1) as usize;
-    let page_size = app.rows * columns;
-    let start = app.cursor / page_size * page_size;
-    for (column, region) in regions.iter().enumerate() {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Plain)
-            .border_style(base().fg(CYAN))
-            .title(if region.width >= 43 {
-                " Name                    Size   Modified "
-            } else {
-                " Name                 Size "
-            });
-        let inner = block.inner(*region);
-        frame.render_widget(block, *region);
-        for row in 0..app.rows {
-            let index = start + column * app.rows + row;
-            let Some(entry) = app.entries.get(index) else {
-                break;
-            };
-            let selected = app.selected.contains(&entry.path);
-            let color = if entry.directory {
-                Color::LightRed
-            } else if entry.link {
-                Color::LightCyan
-            } else if entry.executable {
-                Color::LightGreen
-            } else if entry.name.starts_with('.') {
-                Color::LightMagenta
-            } else {
-                WHITE
-            };
-            let style = if index == app.cursor {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(CYAN)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                base().fg(if selected { Color::Yellow } else { color })
-            };
-            let style = if !app.search.is_empty()
-                && !entry.parent
-                && entry
-                    .name
-                    .to_lowercase()
-                    .contains(&app.search.to_lowercase())
-            {
-                style.add_modifier(Modifier::UNDERLINED)
-            } else {
-                style
-            };
-            let item_area = Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
-            let fields = Layout::horizontal([
-                Constraint::Min(1),
-                Constraint::Length(if inner.width >= 40 { 26 } else { 10 }),
-            ])
-            .split(item_area);
-            let name = format!(
-                "{}{}{}",
-                if selected { "*" } else { " " },
-                entry.name,
-                if entry.link {
-                    "@"
-                } else if entry.directory && !entry.parent {
-                    "/"
-                } else {
-                    ""
-                }
-            );
-            frame.render_widget(Paragraph::new(name).style(style), fields[0]);
-            let size = if entry.directory {
-                "<DIR>".into()
-            } else {
-                size(entry.size_bytes)
-            };
-            let details = if inner.width >= 40 {
-                format!(
-                    "{size:>9} {}",
-                    chrono::DateTime::<chrono::Local>::from(entry.modified)
-                        .format("%y-%m-%d %H:%M")
-                )
-            } else {
-                format!("{size:>9} ")
-            };
-            frame.render_widget(Paragraph::new(details).style(style), fields[1]);
-        }
-    }
+    draw_entries(frame, parts[2], app);
     let files = app.entries.iter().filter(|e| !e.directory).count();
     let dirs = app
         .entries
@@ -281,8 +202,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .style(bar()),
         parts[5],
     );
-    if let Some(modal) = &app.modal {
+    if let Some(modal) = &mut app.modal {
         match modal {
+            Modal::DirectoryPicker(picker) => draw_directory_picker(frame, picker),
             Modal::Search { .. } => {}
             Modal::Delete {
                 action,
@@ -414,7 +336,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 );
                 if matches!(input.action, Action::Copy | Action::Move) {
                     frame.render_widget(
-                        Paragraph::new("F10: browse directories").style(base().fg(Color::Yellow)),
+                        Paragraph::new("F9: browser  F10: tree").style(base().fg(Color::Yellow)),
                         rows[3],
                     );
                 }
@@ -602,4 +524,166 @@ fn draw_tree(frame: &mut Frame, tree: &crate::tree::Tree, purpose: &TreePurpose)
         .style(bar()),
         sections[3],
     );
+}
+
+fn draw_entries(frame: &mut Frame, area: Rect, app: &mut App) {
+    let columns = app.columns.min((area.width as usize / 24).max(1));
+    let regions =
+        Layout::horizontal(vec![Constraint::Ratio(1, columns as u32); columns]).split(area);
+    app.rows = area.height.saturating_sub(2).max(1) as usize;
+    let page_size = app.rows * columns;
+    let start = app.cursor / page_size * page_size;
+    for (column, region) in regions.iter().enumerate() {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Plain)
+            .border_style(base().fg(CYAN))
+            .title(if region.width >= 43 {
+                " Name                    Size   Modified "
+            } else {
+                " Name                 Size "
+            });
+        let inner = block.inner(*region);
+        frame.render_widget(block, *region);
+        for row in 0..app.rows {
+            let index = start + column * app.rows + row;
+            let Some(entry) = app.entries.get(index) else {
+                break;
+            };
+            let selected = app.selected.contains(&entry.path);
+            let color = if entry.directory {
+                Color::LightRed
+            } else if entry.link {
+                Color::LightCyan
+            } else if entry.executable {
+                Color::LightGreen
+            } else if entry.name.starts_with('.') {
+                Color::LightMagenta
+            } else {
+                WHITE
+            };
+            let style = if index == app.cursor {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(CYAN)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                base().fg(if selected { Color::Yellow } else { color })
+            };
+            let style = if !app.search.is_empty()
+                && !entry.parent
+                && entry
+                    .name
+                    .to_lowercase()
+                    .contains(&app.search.to_lowercase())
+            {
+                style.add_modifier(Modifier::UNDERLINED)
+            } else {
+                style
+            };
+            let item_area = Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
+            let fields = Layout::horizontal([
+                Constraint::Min(1),
+                Constraint::Length(if inner.width >= 40 { 26 } else { 10 }),
+            ])
+            .split(item_area);
+            let name = format!(
+                "{}{}{}",
+                if selected { "*" } else { " " },
+                entry.name,
+                if entry.link {
+                    "@"
+                } else if entry.directory && !entry.parent {
+                    "/"
+                } else {
+                    ""
+                }
+            );
+            frame.render_widget(Paragraph::new(name).style(style), fields[0]);
+            let size = if entry.directory {
+                "<DIR>".into()
+            } else {
+                size(entry.size_bytes)
+            };
+            let details = if inner.width >= 40 {
+                format!(
+                    "{size:>9} {}",
+                    chrono::DateTime::<chrono::Local>::from(entry.modified)
+                        .format("%y-%m-%d %H:%M")
+                )
+            } else {
+                format!("{size:>9} ")
+            };
+            frame.render_widget(Paragraph::new(details).style(style), fields[1]);
+        }
+    }
+}
+
+fn draw_directory_picker(frame: &mut Frame, picker: &mut DirectoryPicker) {
+    let area = frame.area();
+    let popup = centered(
+        area,
+        area.width.saturating_sub(8).max(28),
+        area.height.saturating_sub(2),
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .title(format!(
+            " Choose destination [{}] ",
+            picker.browser.mode_label()
+        ))
+        .title_bottom(" F9 choose · Esc cancel ")
+        .style(base());
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let sections = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+    let path = format!("Path {}", picker.browser.cwd.display());
+    let scroll = Line::from(path.as_str())
+        .width()
+        .saturating_sub(sections[0].width as usize)
+        .min(u16::MAX as usize) as u16;
+    frame.render_widget(
+        Paragraph::new(path)
+            .style(base().fg(Color::Yellow))
+            .scroll((0, scroll)),
+        sections[0],
+    );
+    draw_entries(frame, sections[1], &mut picker.browser);
+    let status = if matches!(picker.browser.modal, Some(Modal::Search { .. })) {
+        format!("/{} · {}", picker.browser.search, picker.browser.status)
+    } else {
+        picker.browser.status.clone()
+    };
+    frame.render_widget(
+        Paragraph::new(status).style(base().fg(Color::Yellow)),
+        sections[2],
+    );
+    let buttons = Line::from(vec![
+        Span::styled(
+            "[Use directory]",
+            if picker.focus == PickerFocus::UseDirectory {
+                bar().add_modifier(Modifier::BOLD)
+            } else {
+                base()
+            },
+        ),
+        Span::raw(" "),
+        Span::styled(
+            "[Cancel]",
+            if picker.focus == PickerFocus::Cancel {
+                bar().add_modifier(Modifier::BOLD)
+            } else {
+                base()
+            },
+        ),
+    ]);
+    frame.render_widget(Paragraph::new(buttons).style(base()), sections[3]);
 }

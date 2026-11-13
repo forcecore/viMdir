@@ -14,7 +14,7 @@ use std::{
     collections::HashSet,
     fs,
     io::{self, IsTerminal, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
@@ -47,6 +47,40 @@ pub struct InputDialog {
     pub error: String,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum PickerFocus {
+    Files,
+    UseDirectory,
+    Cancel,
+}
+
+pub struct DirectoryPicker {
+    pub browser: Box<App>,
+    pub input: InputDialog,
+    pub focus: PickerFocus,
+}
+
+enum PickerCommand {
+    Stay,
+    Choose,
+    Cancel,
+}
+
+impl InputDialog {
+    fn set_directory(&mut self, path: &Path) -> Result<()> {
+        let text = path
+            .to_str()
+            .context("The chosen path cannot be represented as UTF-8 text")?;
+        self.text = if text.ends_with('/') {
+            text.into()
+        } else {
+            format!("{text}/")
+        };
+        self.error.clear();
+        Ok(())
+    }
+}
+
 pub enum TreePurpose {
     Navigate,
     Destination(InputDialog),
@@ -63,6 +97,7 @@ enum SearchDirection {
 }
 
 pub enum Modal {
+    DirectoryPicker(DirectoryPicker),
     Search {
         original_search: String,
         original_cursor: usize,
@@ -527,7 +562,7 @@ eval "$1""#;
         Ok(())
     }
 
-    fn destination_tree_start(&self, text: &str) -> Result<PathBuf> {
+    fn destination_start(&self, text: &str) -> Result<PathBuf> {
         let mut path = self.path(text)?;
         loop {
             match fs::metadata(&path) {
@@ -551,7 +586,7 @@ eval "$1""#;
 
     fn open_destination_tree(&mut self, mut input: InputDialog) -> Result<()> {
         let result = self
-            .destination_tree_start(&input.text)
+            .destination_start(&input.text)
             .and_then(|path| Tree::open(&path));
         match result {
             Ok(tree) => {
@@ -569,8 +604,43 @@ eval "$1""#;
         Ok(())
     }
 
+    fn open_destination_browser(&mut self, mut input: InputDialog) -> Result<()> {
+        let result = self.destination_start(&input.text).and_then(|path| {
+            let mut browser = Self::new(path, self.log_path.clone())?;
+            browser.hidden = self.hidden;
+            browser.sort = self.sort;
+            browser.reverse = self.reverse;
+            browser.columns = self.columns;
+            browser.refresh()?;
+            browser.status =
+                "Enter opens folders · F9 uses current directory · Tab selects buttons".into();
+            Ok(browser)
+        });
+        match result {
+            Ok(browser) => {
+                self.modal = Some(Modal::DirectoryPicker(DirectoryPicker {
+                    browser: Box::new(browser),
+                    input,
+                    focus: PickerFocus::Files,
+                }))
+            }
+            Err(err) => {
+                input.error = format!("[MDIR-4] {err:#}");
+                files::trace(&input.error, &self.cwd)?;
+                self.modal = Some(Modal::Input(input));
+            }
+        }
+        Ok(())
+    }
+
     pub fn mode_label(&self) -> &'static str {
         match &self.modal {
+            Some(Modal::DirectoryPicker(picker))
+                if matches!(picker.browser.modal, Some(Modal::Search { .. })) =>
+            {
+                "DEST SEARCH"
+            }
+            Some(Modal::DirectoryPicker(_)) => "DESTINATION",
             Some(Modal::Search { .. }) => "SEARCH",
             Some(Modal::Input(input)) => match input.action {
                 Action::Command => "COMMAND",
@@ -662,6 +732,30 @@ eval "$1""#;
         }
         if let Some(modal) = self.modal.take() {
             match modal {
+                Modal::DirectoryPicker(mut picker) => {
+                    let result = picker.key(key, terminal);
+                    match result {
+                        Ok(PickerCommand::Cancel) => {
+                            self.modal = Some(Modal::Input(picker.input));
+                            return Ok(());
+                        }
+                        Ok(PickerCommand::Choose) => {
+                            match picker.input.set_directory(&picker.browser.cwd) {
+                                Ok(()) => {
+                                    self.modal = Some(Modal::Input(picker.input));
+                                    return Ok(());
+                                }
+                                Err(err) => picker.browser.status = format!("[MDIR-4] {err:#}"),
+                            }
+                        }
+                        Ok(PickerCommand::Stay) => {}
+                        Err(err) => picker.browser.status = format!("[MDIR-4] {err:#}"),
+                    }
+                    if picker.browser.status.starts_with("[MDIR-4]") {
+                        files::trace(&picker.browser.status, &picker.browser.cwd)?;
+                    }
+                    self.modal = Some(Modal::DirectoryPicker(picker));
+                }
                 Modal::Search {
                     original_search,
                     original_cursor,
@@ -747,30 +841,22 @@ eval "$1""#;
                             }
                             return Ok(());
                         }
-                        Ok(TreeCommand::Choose(path)) => {
-                            match &mut purpose {
-                                TreePurpose::Navigate => match self.navigate(path) {
-                                    Ok(()) => return Ok(()),
-                                    Err(err) => tree.message = format!("[MDIR-2] {err:#}"),
-                                },
-                                TreePurpose::Destination(input) => {
-                                    if let Some(text) = path.to_str() {
-                                        input.text = if text.ends_with('/') {
-                                            text.into()
-                                        } else {
-                                            format!("{text}/")
-                                        };
-                                        input.error.clear();
-                                        let TreePurpose::Destination(input) = purpose else {
-                                            unreachable!()
-                                        };
-                                        self.modal = Some(Modal::Input(input));
-                                        return Ok(());
-                                    }
-                                    tree.message = "[MDIR-2] The chosen path cannot be represented as UTF-8 text".into();
+                        Ok(TreeCommand::Choose(path)) => match &mut purpose {
+                            TreePurpose::Navigate => match self.navigate(path) {
+                                Ok(()) => return Ok(()),
+                                Err(err) => tree.message = format!("[MDIR-2] {err:#}"),
+                            },
+                            TreePurpose::Destination(input) => match input.set_directory(&path) {
+                                Ok(()) => {
+                                    let TreePurpose::Destination(input) = purpose else {
+                                        unreachable!()
+                                    };
+                                    self.modal = Some(Modal::Input(input));
+                                    return Ok(());
                                 }
-                            }
-                        }
+                                Err(err) => tree.message = format!("[MDIR-2] {err:#}"),
+                            },
+                        },
                         Ok(TreeCommand::Stay) => {}
                         Err(err) => tree.message = format!("[MDIR-2] {err:#}"),
                     }
@@ -784,6 +870,9 @@ eval "$1""#;
                     match key.code {
                         K::Esc => return Ok(()),
                         K::Enter => return self.submit(input.action, input.text, terminal),
+                        K::F(9) if matches!(input.action, Action::Copy | Action::Move) => {
+                            return self.open_destination_browser(input);
+                        }
                         K::F(10) if matches!(input.action, Action::Copy | Action::Move) => {
                             return self.open_destination_tree(input);
                         }
@@ -1074,6 +1163,101 @@ eval "$1""#;
                 self.selected.insert(entry.path.clone());
             }
         }
+    }
+}
+
+impl DirectoryPicker {
+    fn key(&mut self, key: KeyEvent, terminal: &mut Screen) -> Result<PickerCommand> {
+        // Search is inline. No other child dialog or file action is allowed here.
+        if matches!(self.browser.modal, Some(Modal::Search { .. })) {
+            self.browser.key(key, terminal)?;
+            return Ok(PickerCommand::Stay);
+        }
+        match key.code {
+            K::Esc | K::Char('q') => return Ok(PickerCommand::Cancel),
+            K::F(9) => return Ok(PickerCommand::Choose),
+            K::Tab => {
+                self.browser.pending_g = false;
+                self.focus = match self.focus {
+                    PickerFocus::Files => PickerFocus::UseDirectory,
+                    PickerFocus::UseDirectory => PickerFocus::Cancel,
+                    PickerFocus::Cancel => PickerFocus::Files,
+                };
+                return Ok(PickerCommand::Stay);
+            }
+            K::BackTab => {
+                self.browser.pending_g = false;
+                self.focus = match self.focus {
+                    PickerFocus::Files => PickerFocus::Cancel,
+                    PickerFocus::UseDirectory => PickerFocus::Files,
+                    PickerFocus::Cancel => PickerFocus::UseDirectory,
+                };
+                return Ok(PickerCommand::Stay);
+            }
+            K::Enter => {
+                match self.focus {
+                    PickerFocus::UseDirectory => return Ok(PickerCommand::Choose),
+                    PickerFocus::Cancel => return Ok(PickerCommand::Cancel),
+                    PickerFocus::Files => {
+                        if let Some(entry) = self.browser.entries.get(self.browser.cursor) {
+                            if entry.directory {
+                                self.browser.navigate(entry.path.clone())?;
+                            } else {
+                                self.browser.status =
+                                    "Files are shown for context; Enter opens folders only".into();
+                            }
+                        }
+                    }
+                }
+                return Ok(PickerCommand::Stay);
+            }
+            _ => {}
+        }
+        let allowed = if key.modifiers.contains(M::CONTROL) && !key.modifiers.contains(M::ALT) {
+            matches!(key.code, K::Char('d' | 'u' | 'l'))
+        } else if key.modifiers.contains(M::ALT) && !key.modifiers.contains(M::CONTROL) {
+            matches!(key.code, K::Char('z' | 'Z' | '1'..='6'))
+        } else if !key.modifiers.intersects(M::ALT | M::CONTROL) {
+            matches!(
+                key.code,
+                K::Up
+                    | K::Down
+                    | K::Left
+                    | K::Right
+                    | K::Home
+                    | K::End
+                    | K::PageUp
+                    | K::PageDown
+                    | K::Backspace
+                    | K::Char(
+                        'h' | 'j'
+                            | 'k'
+                            | 'l'
+                            | 'g'
+                            | 'G'
+                            | 'H'
+                            | 'L'
+                            | 'n'
+                            | 'N'
+                            | '.'
+                            | '/'
+                            | '~'
+                            | '|'
+                            | '\\'
+                    )
+            )
+        } else {
+            false
+        };
+        if allowed {
+            self.focus = PickerFocus::Files;
+            self.browser.key(key, terminal)?;
+        } else {
+            self.browser.pending_g = false;
+            self.browser.status =
+                "Navigation only · File actions are disabled · F9 uses this directory".into();
+        }
+        Ok(PickerCommand::Stay)
     }
 }
 

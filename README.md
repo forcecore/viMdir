@@ -123,15 +123,34 @@ Operations apply to marked entries, or the current entry if nothing is marked.
 Rename always applies to the current entry. Copy/move accept an existing target
 directory, or a new filename for a single entry.
 
-In the copy/move destination field, type a path or press **F10** to browse with
-MCD. The tree starts at the typed directory, or its nearest existing parent if
-the full path does not exist. Relative paths and `~/` use the same rules as the
-text field. Enter in the tree returns the chosen directory to the field, with a
-trailing slash so you can append a filename. You can edit the result before
-pressing Enter in the field to execute the operation. Esc in the tree returns
-to the unchanged field; another Esc cancels the copy/move. The source directory,
-marked files, and pending operation are preserved while picking a destination.
-This flow has exactly two dialog levels; F10 in the main browser still navigates.
+In the copy/move destination field, type a path, press **F9** for a smaller
+file-browser window, or press **F10** for MCD. Both choosers start at the typed
+directory, or its nearest existing parent if the full path does not exist.
+Relative paths and `~/` use the same rules as the text field.
+
+The F9 browser shows files and folders using the main browser's columns and
+navigation. `hjkl`/arrows, `gg/G`, half-page/page movement, Backspace, home/root,
+`H/L` history, case-insensitive `/` search with `n/N`, and `.` for hidden files
+work there. Hidden-file, sorting, and column settings start from the main
+browser; changes inside the chooser do not affect the source browser.
+
+- Enter opens the highlighted folder. Files are visible for context but never
+  open or execute.
+- F9 chooses the **current directory** and returns it to the destination field.
+- Tab/Shift+Tab cycles between the file list, **Use directory**, and **Cancel**;
+  Enter activates the focused button.
+- Esc or `q` cancels the chooser and restores the unchanged destination field.
+  While searching, Esc first cancels just the search.
+- Copy, move, trash, permanent delete, rename, viewer/editor, mkdir, refresh,
+  shell/colon commands, selection, and other dialogs are disabled in the chooser.
+
+In MCD, Enter returns the highlighted directory to the field; Esc cancels.
+Chosen directories have a trailing slash so you can append a filename. Edit the
+result if needed, then press Enter **in the destination field** to execute the
+copy/move. Another Esc in that field cancels the whole operation. The source
+directory, marked files, and pending operation stay intact while choosing.
+This flow has two dialog levels; F9 in the main browser remains file information,
+and F10 there remains directory-tree navigation.
 
 Existing targets are refused, including dangling symlinks. Directory copies preserve symlinks without following
 them. Moves use Linux's atomic no-replace rename; across filesystems, use copy,
@@ -187,6 +206,11 @@ Check whether `gio` is installed and inspect the reported error and source path.
 Fix the cause before retrying, or choose Shift+Delete deliberately if permanent
 removal is desired. No permanent removal is attempted by the trash operation.
 
+`[MDIR-4]` means the F9 destination browser could not open or navigate a directory,
+or could not put its path into the text field. Inspect the named path and
+permissions. The browser or destination field remains open so you can correct
+it or cancel; the pending copy/move is preserved.
+
 This version implements local browsing, MCD, and file management. Archive
 browsing, FTP/SFTP, DOS execution, configurable program keys, and persistent
 settings are not implemented.
@@ -215,6 +239,8 @@ selection, nearest existing parents, cancellation, editing the chosen path, and
 preserving the source directory and marked set for copy/move. Modal tests cover
 hjkl, `gg/G`, half-page movement, Search/Normal separation, `n/N`, hidden files,
 range selection and cancellation, `H/L` history, colon commands, and MCD search.
+F9 chooser tests cover copy/move, marked files, hidden directories, history,
+selection/cancellation buttons, editing the chosen path, and blocked file actions.
 A test-only terminal parser checks rendered screen text across incremental redraws;
 it does not add a runtime dependency to the installed binary.
 
