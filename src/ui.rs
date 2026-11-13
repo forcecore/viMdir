@@ -1,1 +1,288 @@
-// MDIR-style column layout, dialogs, and viewer.
+use crate::app::{App, Modal};
+use ratatui::{
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph},
+    Frame,
+};
+
+const BLUE: Color = Color::Rgb(0, 0, 128);
+const CYAN: Color = Color::Rgb(0, 170, 170);
+const WHITE: Color = Color::Rgb(220, 220, 220);
+
+pub const MENU: &[&str] = &[
+    "Copy                 Alt+C",
+    "Move                 Alt+M",
+    "Rename                  F2",
+    "Make directory          F7",
+    "Delete                  F8",
+    "View                    F3",
+    "Change directory       F11",
+    "Shell command            /",
+    "Help                    F1",
+    "Exit to shell        Alt+X",
+];
+
+pub const HELP: &str = "MDIR · Rust edition\n\nNAVIGATION\n  Up/Down             Previous/next entry\n  Left/Right          Previous/next column\n  Home/End            First/last entry\n  PgUp/PgDn           Previous/next page\n  Enter / Tab         Enter directory or view file\n  . / Backspace       Parent (Backspace edits an active search)\n  \\                   Root directory\n  ~ / |               Home directory\n  F10 / F11           Change directory (supports ~/ paths)\n  Alt+Left/Right      Back/forward directory history\n  Type a name         Prefix search; resets after two seconds\n  Ctrl+L              Next prefix match\n\nSELECTION AND FILES\n  Space               Mark/unmark and advance\n  Alt+U / Ctrl+A      Select all / clear all\n  * / Ctrl+U          Invert selection\n  + / -               Select/deselect by wildcard (* and ?)\n  Alt+C / Insert      Copy marked entries, or current entry\n  Alt+M / F6          Move marked entries, or current entry\n  Alt+R / F2          Rename current entry\n  F7                  Create directory\n  Alt+D / F8 / Del    Permanently delete; type DELETE to confirm\n  Alt+V / F3          View text (UTF-8 replacement, max 2 MiB)\n  F4                  Edit with $EDITOR (executable path), or vi\n  F9                  File information\n\nDISPLAY\n  Alt+1..6            Number of columns\n  Alt+N/E/S/T         Sort by name/extension/size/modified\n  Alt+-              Reverse sort (directories remain first)\n  Alt+Z               Show/hide dotfiles\n  F5 / Ctrl+R         Refresh\n  F12                 Command menu\n  / or ?              Run a shell command in this directory\n  Esc                 Close dialog or clear selection/search\n  Ctrl+U in input     Clear input; Backspace edits; Enter accepts\n  Alt+X / Ctrl+Q      Exit to shell in this directory*\n\n* Source shell/mdir.sh for shell directory integration.\n\nExisting destinations are never overwritten. Directory copies do not\nfollow symlinks. Moves within a filesystem are atomic; moves across\nfilesystems require copy then delete. Operations run in the foreground.\nFailures may leave partial copies: inspect the error and operation log.\n\nThis is a new implementation inspired by MDIR and LinM. It does not\nrun DOS programs or yet implement archives, FTP/SFTP, or an MCD tree.\n\nViewer: Up/Down, PgUp/PgDn, Home/End; Esc or q closes.";
+
+fn base() -> Style {
+    Style::default().fg(WHITE).bg(BLUE)
+}
+fn bar() -> Style {
+    Style::default().fg(Color::Black).bg(CYAN)
+}
+
+pub fn draw(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    frame.render_widget(Block::default().style(base()), area);
+    if area.width < 32 || area.height < 10 {
+        frame.render_widget(
+            Paragraph::new("Resize terminal to at least 32 × 10").style(base()),
+            area,
+        );
+        return;
+    }
+    let parts = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .split(area);
+    frame.render_widget(
+        Paragraph::new(" MDIR  Rust edition    F1 Help   F12 Menu    Alt+X Exit to shell")
+            .style(bar().add_modifier(Modifier::BOLD)),
+        parts[0],
+    );
+    let path = format!(
+        " Path {}  {}",
+        app.cwd.display(),
+        if app.search.is_empty() {
+            String::new()
+        } else {
+            format!("Find: {}", app.search)
+        }
+    );
+    frame.render_widget(
+        Paragraph::new(path).style(base().fg(Color::Yellow)),
+        parts[1],
+    );
+    let columns = app.columns.min((area.width as usize / 24).max(1));
+    let regions =
+        Layout::horizontal(vec![Constraint::Ratio(1, columns as u32); columns]).split(parts[2]);
+    app.rows = parts[2].height.saturating_sub(2).max(1) as usize;
+    let page_size = app.rows * columns;
+    let start = app.cursor / page_size * page_size;
+    for (column, region) in regions.iter().enumerate() {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Plain)
+            .border_style(base().fg(CYAN))
+            .title(if region.width >= 43 {
+                " Name                    Size   Modified "
+            } else {
+                " Name                 Size "
+            });
+        let inner = block.inner(*region);
+        frame.render_widget(block, *region);
+        for row in 0..app.rows {
+            let index = start + column * app.rows + row;
+            let Some(entry) = app.entries.get(index) else {
+                break;
+            };
+            let selected = app.selected.contains(&entry.path);
+            let color = if entry.directory {
+                Color::LightRed
+            } else if entry.link {
+                Color::LightCyan
+            } else if entry.executable {
+                Color::LightGreen
+            } else if entry.name.starts_with('.') {
+                Color::LightMagenta
+            } else {
+                WHITE
+            };
+            let style = if index == app.cursor {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(CYAN)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                base().fg(if selected { Color::Yellow } else { color })
+            };
+            let item_area = Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
+            let fields = Layout::horizontal([
+                Constraint::Min(1),
+                Constraint::Length(if inner.width >= 40 { 26 } else { 10 }),
+            ])
+            .split(item_area);
+            let name = format!(
+                "{}{}{}",
+                if selected { "*" } else { " " },
+                entry.name,
+                if entry.link {
+                    "@"
+                } else if entry.directory && !entry.parent {
+                    "/"
+                } else {
+                    ""
+                }
+            );
+            frame.render_widget(Paragraph::new(name).style(style), fields[0]);
+            let size = if entry.directory {
+                "<DIR>".into()
+            } else {
+                size(entry.size_bytes)
+            };
+            let details = if inner.width >= 40 {
+                format!(
+                    "{size:>9} {}",
+                    chrono::DateTime::<chrono::Local>::from(entry.modified)
+                        .format("%y-%m-%d %H:%M")
+                )
+            } else {
+                format!("{size:>9} ")
+            };
+            frame.render_widget(Paragraph::new(details).style(style), fields[1]);
+        }
+    }
+    let files = app.entries.iter().filter(|e| !e.directory).count();
+    let dirs = app
+        .entries
+        .iter()
+        .filter(|e| e.directory && !e.parent)
+        .count();
+    let total_bytes: u64 = app
+        .entries
+        .iter()
+        .filter(|e| !e.directory)
+        .map(|e| e.size_bytes)
+        .sum();
+    let summary = format!(
+        " {files} File  {dirs} Dir  {}  | {} marked | {:?} {} | Hidden:{}",
+        size(total_bytes),
+        app.selected.len(),
+        app.sort,
+        if app.reverse { "↓" } else { "↑" },
+        if app.hidden { "on" } else { "off" }
+    );
+    frame.render_widget(
+        Paragraph::new(summary).style(base().fg(Color::Yellow)),
+        parts[3],
+    );
+    let status = app
+        .entries
+        .get(app.cursor)
+        .map(|e| format!("{} · {}", app.status, e.name))
+        .unwrap_or_else(|| app.status.clone());
+    frame.render_widget(Paragraph::new(status).style(base()), parts[4]);
+    frame.render_widget(
+        Paragraph::new(" 1Help 2Rename 3View 4Edit 5Refresh 6Move 7Mkdir 8Delete 9Info 10/11CD")
+            .style(bar()),
+        parts[5],
+    );
+    if let Some(modal) = &app.modal {
+        match modal {
+            Modal::Input { title, text, .. } => {
+                let popup = centered(area, area.width.saturating_sub(8).min(100), 7);
+                frame.render_widget(Clear, popup);
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Double)
+                    .title(title.as_str())
+                    .style(base().bg(Color::Rgb(0, 70, 110)));
+                let inner = block.inner(popup);
+                frame.render_widget(block, popup);
+                let lines = vec![
+                    Line::from(text.as_str()),
+                    Line::from(""),
+                    Line::from(Span::styled(
+                        "Enter: accept  Esc: cancel  Ctrl+U: clear",
+                        Style::default().fg(Color::Yellow),
+                    )),
+                ];
+                // Scroll horizontally so the end of a long input remains visible.
+                let width = text.chars().count();
+                let scroll = width
+                    .saturating_sub(inner.width.saturating_sub(1) as usize)
+                    .min(u16::MAX as usize) as u16;
+                frame.render_widget(
+                    Paragraph::new(lines).style(base()).scroll((0, scroll)),
+                    inner,
+                );
+            }
+            Modal::View {
+                title,
+                text,
+                offset,
+            } => {
+                let popup = centered(
+                    area,
+                    area.width.saturating_sub(4),
+                    area.height.saturating_sub(2),
+                );
+                frame.render_widget(Clear, popup);
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Double)
+                    .title(title.as_str())
+                    .title_bottom(" ↑↓ PgUp/PgDn · Esc closes ")
+                    .style(base());
+                frame.render_widget(
+                    Paragraph::new(text.as_str())
+                        .scroll((*offset, 0))
+                        .block(block)
+                        .style(base()),
+                    popup,
+                );
+            }
+            Modal::Menu { cursor } => {
+                let popup = centered(area, 34.min(area.width), 13.min(area.height));
+                frame.render_widget(Clear, popup);
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Double)
+                    .title(" Commands ")
+                    .style(base());
+                let inner = block.inner(popup);
+                frame.render_widget(block, popup);
+                let lines: Vec<_> = MENU
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        Line::styled(
+                            format!(" {name}"),
+                            if i == *cursor { bar() } else { base() },
+                        )
+                    })
+                    .collect();
+                frame.render_widget(Paragraph::new(lines), inner);
+            }
+        }
+    }
+}
+
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
+}
+
+fn size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    if bytes < 1024 * 1024 {
+        return format!("{:.1} KiB", bytes as f64 / 1024.0);
+    }
+    if bytes < 1024 * 1024 * 1024 {
+        return format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0));
+    }
+    format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+}

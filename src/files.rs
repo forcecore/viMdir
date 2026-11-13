@@ -1,1 +1,233 @@
-// Directory listing and filesystem operations; independent of terminal rendering.
+use anyhow::{bail, Context, Result};
+use std::{
+    ffi::CString,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{symlink, MetadataExt, PermissionsExt},
+    },
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::SystemTime,
+};
+
+static LOG: Mutex<Option<File>> = Mutex::new(None);
+
+pub fn init_log() -> Result<PathBuf> {
+    let path = std::env::temp_dir().join(format!(
+        "mdir-{}-{}.log",
+        unsafe { libc::getuid() },
+        std::process::id()
+    ));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    *LOG.lock().unwrap() = Some(file);
+    trace("WRITE log", &path)?;
+    Ok(path)
+}
+
+pub fn trace(action: &str, path: &Path) -> Result<()> {
+    if let Some(file) = LOG.lock().unwrap().as_mut() {
+        writeln!(
+            file,
+            "{} {action} {path:?}",
+            chrono::Local::now().format("%F %T")
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub name: String,
+    pub directory: bool,
+    pub link: bool,
+    pub executable: bool,
+    pub size_bytes: u64,
+    pub modified: SystemTime,
+    pub parent: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sort {
+    Name,
+    Extension,
+    Size,
+    Modified,
+}
+
+pub fn list(path: &Path, hidden: bool, sort: Sort, reverse: bool) -> Result<Vec<Entry>> {
+    trace("READ directory", path)?;
+    let mut entries = Vec::new();
+    for item in fs::read_dir(path).with_context(|| format!("Read {}", path.display()))? {
+        let item = item?;
+        let name = item.file_name().to_string_lossy().into_owned();
+        if !hidden && name.starts_with('.') {
+            continue;
+        }
+        let meta = fs::symlink_metadata(item.path())?;
+        let link = meta.is_symlink();
+        // A broken link is still an entry. Only follow links to identify navigable directories.
+        let directory = meta.is_dir() || (link && item.path().is_dir());
+        entries.push(Entry {
+            path: item.path(),
+            name,
+            directory,
+            link,
+            executable: meta.permissions().mode() & 0o111 != 0,
+            size_bytes: meta.len(),
+            modified: meta.modified()?,
+            parent: false,
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.directory.cmp(&a.directory).then_with(|| {
+            let order = match sort {
+                Sort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                Sort::Extension => a.path.extension().cmp(&b.path.extension()),
+                Sort::Size => a.size_bytes.cmp(&b.size_bytes),
+                Sort::Modified => a.modified.cmp(&b.modified),
+            }
+            .then_with(|| a.path.cmp(&b.path));
+            if reverse {
+                order.reverse()
+            } else {
+                order
+            }
+        })
+    });
+    if let Some(parent) = path.parent() {
+        entries.insert(
+            0,
+            Entry {
+                path: parent.to_path_buf(),
+                name: "..".into(),
+                directory: true,
+                link: false,
+                executable: false,
+                size_bytes: 0,
+                modified: SystemTime::UNIX_EPOCH,
+                parent: true,
+            },
+        );
+    }
+    Ok(entries)
+}
+
+pub fn copy(source: &Path, target: &Path) -> Result<()> {
+    trace("READ copy source", source)?;
+    trace("WRITE copy target", target)?;
+    let meta = fs::symlink_metadata(source)?;
+    if meta.is_symlink() {
+        symlink(fs::read_link(source)?, target)?;
+    } else if meta.is_dir() {
+        fs::create_dir(target)?;
+        for child in fs::read_dir(source)? {
+            let child = child?;
+            copy(&child.path(), &target.join(child.file_name()))?;
+        }
+        fs::set_permissions(target, meta.permissions())?;
+    } else if meta.is_file() {
+        let mut input = File::open(source)?;
+        let mut output = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(target)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.set_permissions(meta.permissions())?;
+    } else {
+        bail!("Unsupported special file: {}", source.display());
+    }
+    Ok(())
+}
+
+pub fn move_entry(source: &Path, target: &Path) -> Result<()> {
+    trace("MOVE source", source)?;
+    trace("WRITE move target", target)?;
+    let src = CString::new(source.as_os_str().as_bytes())?;
+    let dst = CString::new(target.as_os_str().as_bytes())?;
+    // Linux atomic no-replace rename: never overwrite even if a destination appears after validation.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            src.as_ptr(),
+            libc::AT_FDCWD,
+            dst.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error())
+            .context("Move failed (cross-filesystem moves require copy then delete)");
+    }
+    Ok(())
+}
+
+pub fn remove(path: &Path) -> Result<()> {
+    trace("DELETE", path)?;
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)?;
+    } else {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+pub fn validate_target(source: &Path, target: &Path) -> Result<()> {
+    if target.symlink_metadata().is_ok() {
+        bail!("Destination already exists: {}", target.display());
+    }
+    let parent = target
+        .parent()
+        .context("Destination needs a parent directory")?
+        .canonicalize()?;
+    // Canonicalize the source's parent so a symlink entry itself remains a link, not its referent.
+    let source_absolute = source
+        .parent()
+        .context("Source needs a parent")?
+        .canonicalize()?
+        .join(source.file_name().context("Invalid source")?);
+    let target_absolute = parent.join(target.file_name().context("Invalid destination name")?);
+    if target_absolute.starts_with(&source_absolute) {
+        bail!("Cannot place an entry inside itself");
+    }
+    Ok(())
+}
+
+pub fn preview(path: &Path) -> Result<String> {
+    const LIMIT_BYTES: u64 = 2 * 1024 * 1024;
+    trace("READ viewer", path)?;
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        bail!("Viewer supports regular files only");
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT_BYTES + 1).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() as u64 > LIMIT_BYTES;
+    bytes.truncate(LIMIT_BYTES as usize);
+    let mut text = String::from_utf8_lossy(&bytes).replace('\t', "    ");
+    text.retain(|c| !c.is_control() || c == '\n');
+    if truncated {
+        text.push_str("\n[Preview limited to 2 MiB]");
+    }
+    Ok(text)
+}
+
+pub fn detail(entry: &Entry) -> Result<String> {
+    trace("READ metadata", &entry.path)?;
+    let meta = fs::symlink_metadata(&entry.path)?;
+    Ok(format!(
+        "{}\n\nSize: {} bytes\nMode: {:o}\nUID: {}  GID: {}\nSymlink: {}\nModified: {}",
+        entry.path.display(),
+        meta.len(),
+        meta.mode() & 0o7777,
+        meta.uid(),
+        meta.gid(),
+        entry.link,
+        chrono::DateTime::<chrono::Local>::from(meta.modified()?).format("%F %T")
+    ))
+}

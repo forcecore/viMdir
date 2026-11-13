@@ -1,4 +1,752 @@
-// Application state and keyboard commands.
-pub fn run() -> anyhow::Result<()> {
+use crate::{
+    files::{self, Entry, Sort},
+    ui,
+};
+use anyhow::{bail, Context, Result};
+use crossterm::{
+    event::{self, Event, KeyCode as K, KeyEvent, KeyEventKind, KeyModifiers as M},
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{backend::CrosstermBackend, Terminal};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{self, IsTerminal, Write},
+    path::PathBuf,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+type Screen = Terminal<CrosstermBackend<io::Stdout>>;
+
+#[derive(Clone, Copy)]
+pub enum Action {
+    Copy,
+    Move,
+    Rename,
+    Mkdir,
+    Goto,
+    Shell,
+    Delete,
+    Select,
+    Deselect,
+}
+
+pub enum Modal {
+    Input {
+        action: Action,
+        title: String,
+        text: String,
+    },
+    View {
+        title: String,
+        text: String,
+        offset: u16,
+    },
+    Menu {
+        cursor: usize,
+    },
+}
+
+pub struct App {
+    pub cwd: PathBuf,
+    pub entries: Vec<Entry>,
+    pub cursor: usize,
+    pub selected: HashSet<PathBuf>,
+    pub columns: usize,
+    pub rows: usize,
+    pub hidden: bool,
+    pub sort: Sort,
+    pub reverse: bool,
+    pub search: String,
+    pub status: String,
+    pub modal: Option<Modal>,
+    pub quit: bool,
+    pub log_path: PathBuf,
+    search_at: Instant,
+    back: Vec<PathBuf>,
+    forward: Vec<PathBuf>,
+    pending: Vec<PathBuf>,
+}
+
+impl App {
+    fn new(cwd: PathBuf, log_path: PathBuf) -> Result<Self> {
+        let entries = files::list(&cwd, false, Sort::Name, false)?;
+        Ok(Self {
+            cwd,
+            entries,
+            cursor: 0,
+            selected: HashSet::new(),
+            columns: 2,
+            rows: 1,
+            hidden: false,
+            sort: Sort::Name,
+            reverse: false,
+            search: String::new(),
+            status: "F1 Help · Alt+C Copy · Alt+M Move · Alt+X Exit to this directory".into(),
+            modal: None,
+            quit: false,
+            log_path,
+            search_at: Instant::now(),
+            back: Vec::new(),
+            forward: Vec::new(),
+            pending: Vec::new(),
+        })
+    }
+
+    fn refresh(&mut self) -> Result<()> {
+        let path = self.entries.get(self.cursor).map(|e| e.path.clone());
+        self.entries = files::list(&self.cwd, self.hidden, self.sort, self.reverse)?;
+        self.selected
+            .retain(|p| self.entries.iter().any(|e| &e.path == p));
+        self.cursor = path
+            .and_then(|p| self.entries.iter().position(|e| e.path == p))
+            .unwrap_or(self.cursor)
+            .min(self.entries.len().saturating_sub(1));
+        Ok(())
+    }
+
+    fn navigate(&mut self, path: PathBuf) -> Result<()> {
+        let path = path
+            .canonicalize()
+            .with_context(|| format!("Open {}", path.display()))?;
+        let entries = files::list(&path, self.hidden, self.sort, self.reverse)?;
+        let old = std::mem::replace(&mut self.cwd, path);
+        self.back.push(old.clone());
+        self.forward.clear();
+        self.entries = entries;
+        self.cursor = self.entries.iter().position(|e| e.path == old).unwrap_or(0);
+        self.selected.clear();
+        self.search.clear();
+        self.status = format!("Directory: {}", self.cwd.display());
+        Ok(())
+    }
+
+    fn targets(&self) -> Vec<PathBuf> {
+        self.entries
+            .iter()
+            .filter(|e| {
+                !e.parent
+                    && (self.selected.contains(&e.path)
+                        || (self.selected.is_empty()
+                            && self
+                                .entries
+                                .get(self.cursor)
+                                .is_some_and(|current| current.path == e.path)))
+            })
+            .map(|e| e.path.clone())
+            .collect()
+    }
+
+    pub fn input(&mut self, action: Action) {
+        self.pending = self.targets();
+        let (title, text) = match action {
+            Action::Copy => (
+                "Copy to directory (or new filename for one entry)",
+                self.cwd.display().to_string() + "/",
+            ),
+            Action::Move => (
+                "Move to directory (or new filename for one entry)",
+                self.cwd.display().to_string() + "/",
+            ),
+            Action::Rename => {
+                self.pending = self
+                    .entries
+                    .get(self.cursor)
+                    .filter(|e| !e.parent)
+                    .map(|e| vec![e.path.clone()])
+                    .unwrap_or_default();
+                (
+                    "Rename to",
+                    self.pending
+                        .first()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
+            }
+            Action::Mkdir => ("Create directory", String::new()),
+            Action::Goto => ("Change directory", self.cwd.display().to_string() + "/"),
+            Action::Shell => ("Shell command in current directory", String::new()),
+            Action::Delete => (
+                "Permanently delete marked/current entries: type DELETE",
+                String::new(),
+            ),
+            Action::Select => ("Select wildcard (* and ?)", "*".into()),
+            Action::Deselect => ("Deselect wildcard (* and ?)", "*".into()),
+        };
+        self.modal = Some(Modal::Input {
+            action,
+            title: title.into(),
+            text,
+        });
+    }
+
+    fn path(&self, text: &str) -> Result<PathBuf> {
+        let home = || {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .context("HOME is not set")
+        };
+        if text == "~" {
+            return home();
+        }
+        if let Some(rest) = text.strip_prefix("~/") {
+            return Ok(home()?.join(rest));
+        }
+        Ok(self.cwd.join(text))
+    }
+
+    fn submit(&mut self, action: Action, text: String, terminal: &mut Screen) -> Result<()> {
+        if text.is_empty() {
+            bail!("Input cannot be empty");
+        }
+        match action {
+            Action::Goto => {
+                let path = self.path(&text)?;
+                return self.navigate(path);
+            }
+            Action::Shell => {
+                self.external(
+                    terminal,
+                    Command::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()))
+                        .arg("-c")
+                        .arg(text),
+                )?;
+            }
+            Action::Mkdir => {
+                let path = self.path(&text)?;
+                files::trace("WRITE mkdir", &path)?;
+                fs::create_dir(&path)?;
+            }
+            Action::Delete => {
+                if text != "DELETE" {
+                    bail!("Deletion cancelled: confirmation did not match");
+                }
+                if self.pending.is_empty() {
+                    bail!("No entries selected");
+                }
+                for path in &self.pending {
+                    files::remove(path).with_context(|| {
+                        format!(
+                            "Delete {} (earlier entries may already be deleted)",
+                            path.display()
+                        )
+                    })?;
+                }
+            }
+            Action::Select | Action::Deselect => {
+                for entry in &self.entries {
+                    if !entry.parent && wildcard(&text, &entry.name) {
+                        if matches!(action, Action::Select) {
+                            self.selected.insert(entry.path.clone());
+                        } else {
+                            self.selected.remove(&entry.path);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            Action::Copy | Action::Move | Action::Rename => {
+                if self.pending.is_empty() {
+                    bail!("No entries selected");
+                }
+                let destination = self.path(&text)?;
+                let into_dir = !matches!(action, Action::Rename) && destination.is_dir();
+                if self.pending.len() > 1 && !into_dir {
+                    bail!("Multiple entries require an existing destination directory");
+                }
+                let plan: Vec<_> = self
+                    .pending
+                    .iter()
+                    .map(|src| {
+                        let target = if into_dir {
+                            destination.join(src.file_name().unwrap())
+                        } else {
+                            destination.clone()
+                        };
+                        (src.clone(), target)
+                    })
+                    .collect();
+                for (src, dst) in &plan {
+                    files::validate_target(src, dst)?;
+                }
+                for (src, dst) in plan {
+                    let result = if matches!(action, Action::Copy) {
+                        files::copy(&src, &dst)
+                    } else {
+                        files::move_entry(&src, &dst)
+                    };
+                    result.with_context(|| {
+                        format!(
+                            "{} → {} (partial work may remain; see log)",
+                            src.display(),
+                            dst.display()
+                        )
+                    })?;
+                }
+            }
+        }
+        self.selected.clear();
+        self.refresh()?;
+        self.status = "Done".into();
+        Ok(())
+    }
+
+    fn view(&mut self, title: String, text: String) {
+        self.modal = Some(Modal::View {
+            title,
+            text,
+            offset: 0,
+        });
+    }
+
+    fn viewer(&mut self) -> Result<()> {
+        if let Some(entry) = self.entries.get(self.cursor) {
+            if entry.directory {
+                bail!("Select a regular file to view");
+            }
+            let text = files::preview(&entry.path)?;
+            self.view(entry.path.display().to_string(), text);
+        }
+        Ok(())
+    }
+
+    fn external(&mut self, terminal: &mut Screen, command: &mut Command) -> Result<()> {
+        disable_raw_mode()?;
+        execute!(io::stdout(), LeaveAlternateScreen)?;
+        files::trace("RUN external command in", &self.cwd)?;
+        let result = command.current_dir(&self.cwd).status();
+        eprint!("\nPress Enter to return to MDIR...");
+        io::stderr().flush()?;
+        let mut line = String::new();
+        let pause = io::stdin().read_line(&mut line);
+        // Re-enter the UI even when spawn fails; propagate the concrete error afterward.
+        let restore = (|| -> Result<()> {
+            enable_raw_mode()?;
+            execute!(io::stdout(), EnterAlternateScreen)?;
+            terminal.clear()?;
+            Ok(())
+        })();
+        restore?;
+        pause?;
+        let status = result?;
+        self.refresh()?;
+        if !status.success() {
+            bail!("Command exited with {status}");
+        }
+        Ok(())
+    }
+
+    fn history(&mut self, backwards: bool) -> Result<()> {
+        let path = if backwards {
+            self.back.last()
+        } else {
+            self.forward.last()
+        }
+        .cloned();
+        let Some(path) = path else {
+            return Ok(());
+        };
+        let entries = files::list(&path, self.hidden, self.sort, self.reverse)?;
+        let old = std::mem::replace(&mut self.cwd, path);
+        if backwards {
+            self.back.pop();
+            self.forward.push(old);
+        } else {
+            self.forward.pop();
+            self.back.push(old);
+        }
+        self.entries = entries;
+        self.cursor = 0;
+        self.selected.clear();
+        self.search.clear();
+        Ok(())
+    }
+
+    pub fn menu_action(&mut self, index: usize) -> Result<()> {
+        match index {
+            0 => self.input(Action::Copy),
+            1 => self.input(Action::Move),
+            2 => self.input(Action::Rename),
+            3 => self.input(Action::Mkdir),
+            4 => self.input(Action::Delete),
+            5 => self.viewer()?,
+            6 => self.input(Action::Goto),
+            7 => self.input(Action::Shell),
+            8 => self.view("MDIR help".into(), ui::HELP.into()),
+            9 => self.quit = true,
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+
+    fn key(&mut self, key: KeyEvent, terminal: &mut Screen) -> Result<()> {
+        if key.kind == KeyEventKind::Release {
+            return Ok(());
+        }
+        if let Some(modal) = self.modal.take() {
+            match modal {
+                Modal::Input {
+                    action,
+                    title,
+                    mut text,
+                } => {
+                    match key.code {
+                        K::Esc => return Ok(()),
+                        K::Enter => return self.submit(action, text, terminal),
+                        K::Backspace => {
+                            text.pop();
+                        }
+                        K::Char('u') if key.modifiers.contains(M::CONTROL) => text.clear(),
+                        K::Char(c) if !key.modifiers.intersects(M::CONTROL | M::ALT) => {
+                            text.push(c)
+                        }
+                        _ => {}
+                    }
+                    self.modal = Some(Modal::Input {
+                        action,
+                        title,
+                        text,
+                    });
+                }
+                Modal::View {
+                    title,
+                    text,
+                    mut offset,
+                } => {
+                    let max = text
+                        .lines()
+                        .count()
+                        .saturating_sub(1)
+                        .min(u16::MAX as usize) as u16;
+                    match key.code {
+                        K::Esc | K::F(3) | K::Char('q') => return Ok(()),
+                        K::Down => offset = offset.saturating_add(1).min(max),
+                        K::Up => offset = offset.saturating_sub(1),
+                        K::PageDown | K::Char(' ') => {
+                            offset = offset.saturating_add(self.rows as u16).min(max)
+                        }
+                        K::PageUp => offset = offset.saturating_sub(self.rows as u16),
+                        K::Home => offset = 0,
+                        K::End => offset = max,
+                        _ => {}
+                    }
+                    self.modal = Some(Modal::View {
+                        title,
+                        text,
+                        offset,
+                    });
+                }
+                Modal::Menu { mut cursor } => {
+                    match key.code {
+                        K::Esc | K::F(12) => return Ok(()),
+                        K::Down => cursor = (cursor + 1) % ui::MENU.len(),
+                        K::Up => cursor = (cursor + ui::MENU.len() - 1) % ui::MENU.len(),
+                        K::Enter => return self.menu_action(cursor),
+                        _ => {}
+                    }
+                    self.modal = Some(Modal::Menu { cursor });
+                }
+            }
+            return Ok(());
+        }
+        if key.modifiers.contains(M::ALT) {
+            match key.code {
+                K::Char('x' | 'X') => self.quit = true,
+                K::Char('c' | 'C') => self.input(Action::Copy),
+                K::Char('m' | 'M') => self.input(Action::Move),
+                K::Char('d' | 'D') => self.input(Action::Delete),
+                K::Char('r' | 'R') => self.input(Action::Rename),
+                K::Char('v' | 'V') => self.viewer()?,
+                K::Char('z' | 'Z') => {
+                    self.hidden = !self.hidden;
+                    self.refresh()?;
+                }
+                K::Char('n' | 'N') => {
+                    self.sort = Sort::Name;
+                    self.refresh()?;
+                }
+                K::Char('e' | 'E') => {
+                    self.sort = Sort::Extension;
+                    self.refresh()?;
+                }
+                K::Char('s' | 'S') => {
+                    self.sort = Sort::Size;
+                    self.refresh()?;
+                }
+                K::Char('t' | 'T') => {
+                    self.sort = Sort::Modified;
+                    self.refresh()?;
+                }
+                K::Char('-') => {
+                    self.reverse = !self.reverse;
+                    self.refresh()?;
+                }
+                K::Char('u' | 'U') => self.toggle_all(),
+                K::Char(c @ '1'..='6') => self.columns = c.to_digit(10).unwrap() as usize,
+                K::Left => self.history(true)?,
+                K::Right => self.history(false)?,
+                _ => {}
+            }
+            return Ok(());
+        }
+        if key.modifiers.contains(M::CONTROL) {
+            match key.code {
+                K::Char('q') => self.quit = true,
+                K::Char('a') => self.toggle_all(),
+                K::Char('u') => self.invert(),
+                K::Char('l') => self.find_next(),
+                K::Char('r') => self.refresh()?,
+                _ => {}
+            }
+            return Ok(());
+        }
+        let last = self.entries.len().saturating_sub(1);
+        match key.code {
+            K::Up => self.cursor = self.cursor.saturating_sub(1),
+            K::Down => self.cursor = (self.cursor + 1).min(last),
+            K::Left => self.cursor = self.cursor.saturating_sub(self.rows),
+            K::Right => self.cursor = (self.cursor + self.rows).min(last),
+            K::PageUp => self.cursor = self.cursor.saturating_sub(self.rows * self.columns),
+            K::PageDown => self.cursor = (self.cursor + self.rows * self.columns).min(last),
+            K::Home => self.cursor = 0,
+            K::End => self.cursor = last,
+            K::Enter | K::Tab => {
+                if let Some(entry) = self.entries.get(self.cursor) {
+                    if entry.directory {
+                        self.navigate(entry.path.clone())?;
+                    } else {
+                        self.viewer()?;
+                    }
+                }
+            }
+            K::Char('.') => {
+                if let Some(parent) = self.cwd.parent() {
+                    self.navigate(parent.to_path_buf())?;
+                }
+            }
+            K::Backspace if self.search.is_empty() => {
+                if let Some(parent) = self.cwd.parent() {
+                    self.navigate(parent.to_path_buf())?;
+                }
+            }
+            K::Backspace => {
+                self.search.pop();
+                self.find_first();
+            }
+            K::Char('\\') => self.navigate(PathBuf::from("/"))?,
+            K::Char('~' | '|') => {
+                let path = self.path("~")?;
+                self.navigate(path)?;
+            }
+            K::Char(' ') => {
+                if let Some(entry) = self.entries.get(self.cursor).filter(|e| !e.parent) {
+                    if !self.selected.remove(&entry.path) {
+                        self.selected.insert(entry.path.clone());
+                    }
+                    self.cursor = (self.cursor + 1).min(last);
+                }
+            }
+            K::Char('*') => self.invert(),
+            K::Char('+') => self.input(Action::Select),
+            K::Char('-') => self.input(Action::Deselect),
+            K::Char('/' | '?') => self.input(Action::Shell),
+            K::Insert => self.input(Action::Copy),
+            K::Delete | K::F(8) => self.input(Action::Delete),
+            K::F(1) => self.view("MDIR help".into(), ui::HELP.into()),
+            K::F(2) => self.input(Action::Rename),
+            K::F(3) => self.viewer()?,
+            K::F(4) => {
+                if let Some(entry) = self.entries.get(self.cursor).filter(|e| !e.directory) {
+                    let editor = std::env::var_os("EDITOR").unwrap_or_else(|| "vi".into());
+                    let path = entry.path.clone();
+                    files::trace("WRITE external editor", &path)?;
+                    self.external(terminal, Command::new(editor).arg(path))?;
+                }
+            }
+            K::F(5) => self.refresh()?,
+            K::F(6) => self.input(Action::Move),
+            K::F(7) => self.input(Action::Mkdir),
+            K::F(9) => {
+                if let Some(entry) = self.entries.get(self.cursor) {
+                    self.view("File information".into(), files::detail(entry)?);
+                }
+            }
+            K::F(10) | K::F(11) => self.input(Action::Goto),
+            K::F(12) => self.modal = Some(Modal::Menu { cursor: 0 }),
+            K::Esc => {
+                self.search.clear();
+                self.selected.clear();
+                self.status = "Selection and search cleared".into();
+            }
+            K::Char(c) => {
+                if self.search_at.elapsed() > Duration::from_secs(2) {
+                    self.search.clear();
+                }
+                self.search_at = Instant::now();
+                self.search.push(c);
+                self.find_first();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn find_first(&mut self) {
+        let prefix = self.search.to_lowercase();
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|e| e.name.to_lowercase().starts_with(&prefix))
+        {
+            self.cursor = index;
+        } else {
+            self.status = format!("No match: {}", self.search);
+        }
+    }
+    fn find_next(&mut self) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let prefix = self.search.to_lowercase();
+        for delta in 1..=self.entries.len() {
+            let index = (self.cursor + delta) % self.entries.len();
+            if self.entries[index].name.to_lowercase().starts_with(&prefix) {
+                self.cursor = index;
+                break;
+            }
+        }
+    }
+    fn toggle_all(&mut self) {
+        if self.selected.is_empty() {
+            self.selected = self
+                .entries
+                .iter()
+                .filter(|e| !e.parent)
+                .map(|e| e.path.clone())
+                .collect();
+        } else {
+            self.selected.clear();
+        }
+    }
+    fn invert(&mut self) {
+        for entry in self.entries.iter().filter(|e| !e.parent) {
+            if !self.selected.remove(&entry.path) {
+                self.selected.insert(entry.path.clone());
+            }
+        }
+    }
+}
+
+// Greedy wildcard matching uses constant auxiliary memory, even for long filenames.
+fn wildcard(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<_> = pattern.to_lowercase().chars().collect();
+    let name: Vec<_> = name.to_lowercase().chars().collect();
+    let (mut p, mut n, mut star, mut retry) = (0, 0, None, 0);
+    while n < name.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
+            p += 1;
+            n += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            p += 1;
+            retry = n;
+        } else if let Some(s) = star {
+            retry += 1;
+            n = retry;
+            p = s + 1;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+struct TerminalGuard;
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+    }
+}
+
+pub fn run() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let mut start = None;
+    let mut cwd_file = None;
+    while let Some(arg) = args.next() {
+        if arg == "--help" || arg == "-h" {
+            println!(
+                "mdir [DIRECTORY] [--cwd-file FILE]\n\nMDIR-style terminal file manager. Alt+X / Ctrl+Q exits. F1 shows help.\nSource shell/mdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit."
+            );
+            return Ok(());
+        }
+        if arg == "--cwd-file" {
+            cwd_file = Some(PathBuf::from(
+                args.next().context("--cwd-file requires a path")?,
+            ));
+        } else if arg.to_string_lossy().starts_with('-') {
+            bail!("Unknown option: {}", arg.to_string_lossy());
+        } else if start.replace(PathBuf::from(arg)).is_some() {
+            bail!("Only one starting directory is supported");
+        }
+    }
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        bail!("mdir requires an interactive terminal");
+    }
+    let log_path = files::init_log()?;
+    eprintln!("mdir log: {}", log_path.display());
+    let cwd = start.unwrap_or(std::env::current_dir()?).canonicalize()?;
+    let mut app = App::new(cwd, log_path.clone())?;
+    enable_raw_mode()?;
+    let guard = TerminalGuard;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+    terminal.clear()?;
+    while !app.quit {
+        terminal.draw(|frame| ui::draw(frame, &mut app))?;
+        if !event::poll(Duration::from_millis(200))? {
+            continue;
+        }
+        let Event::Key(key) = event::read()? else {
+            continue;
+        };
+        let Err(err) = app.key(key, &mut terminal) else {
+            continue;
+        };
+        app.status = format!("ERROR: {err:#}");
+        files::trace(&app.status, &app.cwd)?;
+        // A failed mutation may leave partial work. Show the real directory state.
+        if let Err(refresh_err) = app.refresh() {
+            app.status.push_str(&format!("; refresh: {refresh_err:#}"));
+        }
+        app.view(
+            "Operation failed".into(),
+            format!(
+                "{}\n\nLog: {}\n\nEsc to return",
+                app.status,
+                app.log_path.display()
+            ),
+        );
+    }
+
+    drop(guard);
+    if let Some(path) = cwd_file {
+        files::trace("WRITE cwd handoff", &path)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .create(true)
+            .open(&path)?;
+        use std::os::unix::ffi::OsStrExt;
+        file.write_all(app.cwd.as_os_str().as_bytes())?;
+        file.write_all(b"\0")?;
+    }
+    eprintln!("mdir log: {}", log_path.display());
     Ok(())
 }
