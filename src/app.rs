@@ -1,5 +1,6 @@
 use crate::{
     files::{self, Entry, Sort},
+    tree::{Command as TreeCommand, Tree},
     ui,
 };
 use anyhow::{Context, Result, bail};
@@ -34,6 +35,7 @@ pub enum Action {
 }
 
 pub enum Modal {
+    Tree(Tree),
     Input {
         action: Action,
         title: String,
@@ -377,8 +379,14 @@ impl App {
             7 => self.input(Action::Shell),
             8 => self.view("MDIR help".into(), ui::HELP.into()),
             9 => self.quit = true,
+            10 => self.open_tree()?,
             _ => unreachable!(),
         }
+        Ok(())
+    }
+
+    fn open_tree(&mut self) -> Result<()> {
+        self.modal = Some(Modal::Tree(Tree::open(&self.cwd)?));
         Ok(())
     }
 
@@ -388,6 +396,22 @@ impl App {
         }
         if let Some(modal) = self.modal.take() {
             match modal {
+                Modal::Tree(mut tree) => {
+                    let result = tree.key(key, self.rows);
+                    match result {
+                        Ok(TreeCommand::Cancel) => return Ok(()),
+                        Ok(TreeCommand::Choose(path)) => match self.navigate(path) {
+                            Ok(()) => return Ok(()),
+                            Err(err) => tree.message = format!("[MDIR-2] {err:#}"),
+                        },
+                        Ok(TreeCommand::Stay) => {}
+                        Err(err) => tree.message = format!("[MDIR-2] {err:#}"),
+                    }
+                    if tree.message.starts_with("[MDIR-2]") {
+                        files::trace(&tree.message, &tree.nodes[tree.cursor].path)?;
+                    }
+                    self.modal = Some(Modal::Tree(tree));
+                }
                 Modal::Input {
                     action,
                     title,
@@ -574,7 +598,8 @@ impl App {
                     self.view("File information".into(), files::detail(entry)?);
                 }
             }
-            K::F(10) | K::F(11) => self.input(Action::Goto),
+            K::F(10) => self.open_tree()?,
+            K::F(11) => self.input(Action::Goto),
             K::F(12) => self.modal = Some(Modal::Menu { cursor: 0 }),
             K::Esc => {
                 self.search.clear();

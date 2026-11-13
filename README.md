@@ -40,7 +40,8 @@ function can change the parent shell's directory. `mdir --help` lists CLI option
 | Enter / Tab | Enter directory or view file |
 | `.` / Backspace | Parent directory (Backspace edits active search) |
 | `\`, `~` | Root, home |
-| F10 / F11 | Change directory by path |
+| F10 | MCD directory tree |
+| F11 | Change directory by path |
 | Alt+Left / Alt+Right | Directory history |
 | Type a filename, Ctrl+L | Prefix search, next match |
 | Space | Mark/unmark and advance |
@@ -64,6 +65,26 @@ function can change the parent shell's directory. `mdir --help` lists CLI option
 In input dialogs, Ctrl+U clears the field, Backspace edits, Enter accepts, and
 Esc cancels. Paths support `~` and `~/`. They are literal paths, not shell code.
 Some terminals intercept Alt shortcuts; function keys provide alternatives.
+
+## MCD directory tree
+
+Press **F10** to open the tree with the current directory selected. Its ancestors
+and immediate children are expanded. Enter chooses the highlighted directory;
+Esc cancels without changing the browser directory. The chosen directory also
+becomes your shell directory when you exit through the shell function.
+
+- Up/Down, Home/End, PgUp/PgDn move through visible directories.
+- Right or `+` expands a branch; Right again moves into its first child.
+- Left collapses an open branch, or moves to its parent if closed. `-` collapses;
+  `.` moves directly to the parent. Backspace edits search, or moves to parent.
+- Type a name to search expanded branches; Ctrl+L or Space finds the next match.
+- F2 or F5 rereads the selected branch (discarding its expanded descendants).
+
+Branches load on demand, with dot-directories included. Directory symlinks are
+excluded to prevent loops. The tree is rebuilt around the current directory on
+each opening; it does not scan the entire disk or maintain an on-disk index.
+A limit of 50,000 visible directories produces an explicit error if reached.
+Unreadable or vanished branches show an error inside MCD and keep the tree open.
 
 ## File operations
 
@@ -95,9 +116,13 @@ source/destination paths, inspect for partial copies, and fix the named cause
 (e.g. permissions or an existing target) before trying again. Nothing retries
 or deletes a partial destination automatically.
 
-This initial version implements local browsing and file management. Archive
-browsing, FTP/SFTP, an MCD directory tree, DOS execution, configurable program
-keys, and persistent settings are not implemented. F10 opens path navigation.
+`[MDIR-2]` means an MCD branch could not be opened or refreshed. Check the named
+path and its permissions, or collapse branches if the visible-node limit was
+reached. Select another branch or press Esc to return.
+
+This version implements local browsing, MCD, and file management. Archive
+browsing, FTP/SFTP, DOS execution, configurable program keys, and persistent
+settings are not implemented.
 
 ## Development
 

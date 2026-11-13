@@ -22,9 +22,10 @@ pub const MENU: &[&str] = &[
     "Shell command            /",
     "Help                    F1",
     "Exit to shell        Alt+X",
+    "MCD directory tree     F10",
 ];
 
-pub const HELP: &str = "MDIR · Rust edition\n\nNAVIGATION\n  Up/Down             Previous/next entry\n  Left/Right          Previous/next column\n  Home/End            First/last entry\n  PgUp/PgDn           Previous/next page\n  Enter / Tab         Enter directory or view file\n  . / Backspace       Parent (Backspace edits an active search)\n  \\                   Root directory\n  ~ / |               Home directory\n  F10 / F11           Change directory (supports ~/ paths)\n  Alt+Left/Right      Back/forward directory history\n  Type a name         Prefix search; resets after two seconds\n  Ctrl+L              Next prefix match\n\nSELECTION AND FILES\n  Space               Mark/unmark and advance\n  Alt+U / Ctrl+A      Select all / clear all\n  * / Ctrl+U          Invert selection\n  + / -               Select/deselect by wildcard (* and ?)\n  Alt+C / Insert      Copy marked entries, or current entry\n  Alt+M / F6          Move marked entries, or current entry\n  Alt+R / F2          Rename current entry\n  F7                  Create directory\n  Alt+D / F8 / Del    Permanently delete; type DELETE to confirm\n  Alt+V / F3          View text (UTF-8 replacement, max 2 MiB)\n  F4                  Edit with $EDITOR (executable path), or vi\n  F9                  File information\n\nDISPLAY\n  Alt+1..6            Number of columns\n  Alt+N/E/S/T         Sort by name/extension/size/modified\n  Alt+-              Reverse sort (directories remain first)\n  Alt+Z               Show/hide dotfiles\n  F5 / Ctrl+R         Refresh\n  F12                 Command menu\n  / or ?              Run a shell command in this directory\n  Esc                 Close dialog or clear selection/search\n  Ctrl+U in input     Clear input; Backspace edits; Enter accepts\n  Alt+X / Ctrl+Q      Exit to shell in this directory*\n\n* Source shell/mdir.sh for shell directory integration.\n\nExisting destinations are never overwritten. Directory copies do not\nfollow symlinks. Moves within a filesystem are atomic; moves across\nfilesystems require copy then delete. Operations run in the foreground.\nFailures may leave partial copies: inspect the error and operation log.\n\nThis is a new implementation inspired by MDIR and LinM. It does not\nrun DOS programs or yet implement archives, FTP/SFTP, or an MCD tree.\n\nViewer: Up/Down, PgUp/PgDn, Home/End; Esc or q closes.";
+pub const HELP: &str = "MDIR · Rust edition\n\nNAVIGATION\n  Up/Down             Previous/next entry\n  Left/Right          Previous/next column\n  Home/End            First/last entry\n  PgUp/PgDn           Previous/next page\n  Enter / Tab         Enter directory or view file\n  . / Backspace       Parent (Backspace edits an active search)\n  \\                   Root directory\n  ~ / |               Home directory\n  F10                 MCD directory tree\n  F11                 Change directory (supports ~/ paths)\n  Alt+Left/Right      Back/forward directory history\n  Type a name         Prefix search; resets after two seconds\n  Ctrl+L              Next prefix match\n\nSELECTION AND FILES\n  Space               Mark/unmark and advance\n  Alt+U / Ctrl+A      Select all / clear all\n  * / Ctrl+U          Invert selection\n  + / -               Select/deselect by wildcard (* and ?)\n  Alt+C / Insert      Copy marked entries, or current entry\n  Alt+M / F6          Move marked entries, or current entry\n  Alt+R / F2          Rename current entry\n  F7                  Create directory\n  Alt+D / F8 / Del    Permanently delete; type DELETE to confirm\n  Alt+V / F3          View text (UTF-8 replacement, max 2 MiB)\n  F4                  Edit with $EDITOR (executable path), or vi\n  F9                  File information\n\nDISPLAY\n  Alt+1..6            Number of columns\n  Alt+N/E/S/T         Sort by name/extension/size/modified\n  Alt+-              Reverse sort (directories remain first)\n  Alt+Z               Show/hide dotfiles\n  F5 / Ctrl+R         Refresh\n  F12                 Command menu\n  / or ?              Run a shell command in this directory\n  Esc                 Close dialog or clear selection/search\n  Ctrl+U in input     Clear input; Backspace edits; Enter accepts\n  Alt+X / Ctrl+Q      Exit to shell in this directory*\n\n* Source shell/mdir.sh for shell directory integration.\n\nExisting destinations are never overwritten. Directory copies do not\nfollow symlinks. Moves within a filesystem are atomic; moves across\nfilesystems require copy then delete. Operations run in the foreground.\nFailures may leave partial copies: inspect the error and operation log.\n\nThis is a new implementation inspired by MDIR and LinM. It does not\nrun DOS programs or yet implement archives or FTP/SFTP.\n\nMCD: Up/Down select; Right/+ expands; Left/- collapses; Left on a\nclosed branch or . moves to parent; Enter chooses; Esc cancels.\nType to find in expanded branches; Ctrl+L/Space finds next.\nF2/F5 reloads a branch; Home/End and PgUp/PgDn navigate.\nDot-directories are included; symlinks are excluded to prevent cycles.\n\nViewer: Up/Down, PgUp/PgDn, Home/End; Esc or q closes.";
 
 fn base() -> Style {
     Style::default().fg(WHITE).bg(BLUE)
@@ -180,12 +181,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .unwrap_or_else(|| app.status.clone());
     frame.render_widget(Paragraph::new(status).style(base()), parts[4]);
     frame.render_widget(
-        Paragraph::new(" 1Help 2Rename 3View 4Edit 5Refresh 6Move 7Mkdir 8Delete 9Info 10/11CD")
+        Paragraph::new(" 1Help 2Rename 3View 4Edit 5Refresh 6Move 7Mkdir 8Delete 9Info 10MCD 11CD")
             .style(bar()),
         parts[5],
     );
     if let Some(modal) = &app.modal {
         match modal {
+            Modal::Tree(tree) => draw_tree(frame, tree),
             Modal::Input { title, text, .. } => {
                 let popup = centered(area, area.width.saturating_sub(8).min(100), 7);
                 frame.render_widget(Clear, popup);
@@ -285,4 +287,99 @@ fn size(bytes: u64) -> String {
         return format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0));
     }
     format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+}
+
+fn draw_tree(frame: &mut Frame, tree: &crate::tree::Tree) {
+    let area = frame.area();
+    let popup = centered(
+        area,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(2),
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .title(" MCD · Directory tree ")
+        .style(base());
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let sections = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+    frame.render_widget(
+        Paragraph::new(tree.nodes[tree.cursor].path.display().to_string())
+            .style(base().fg(Color::Yellow)),
+        sections[0],
+    );
+    let height = sections[1].height.max(1) as usize;
+    let start = tree.cursor / height * height;
+    let end = (start + height).min(tree.nodes.len());
+    let mut ancestors_last = Vec::new();
+    let mut lines = Vec::new();
+    for (index, node) in tree.nodes.iter().enumerate().take(end) {
+        ancestors_last.truncate(node.depth);
+        let last = tree.nodes[index + 1..]
+            .iter()
+            .find(|next| next.depth <= node.depth)
+            .is_none_or(|next| next.depth < node.depth);
+        if index >= start {
+            let mut prefix = String::new();
+            for ancestor_last in ancestors_last.iter().skip(1) {
+                prefix.push_str(if *ancestor_last { "   " } else { "│  " });
+            }
+            if node.depth > 0 {
+                prefix.push_str(if last { "└──" } else { "├──" });
+            }
+            let indent_limit = sections[1].width.saturating_sub(16) as usize;
+            if prefix.chars().count() > indent_limit {
+                prefix = format!(
+                    "…{}",
+                    prefix
+                        .chars()
+                        .rev()
+                        .take(indent_limit.saturating_sub(1))
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<String>()
+                );
+            }
+            let label = format!(
+                "{prefix}[{}] {}",
+                if node.expanded { "−" } else { "+" },
+                node.name()
+            );
+            lines.push(Line::styled(
+                label,
+                if index == tree.cursor {
+                    bar().add_modifier(Modifier::BOLD)
+                } else {
+                    base().fg(Color::LightRed)
+                },
+            ));
+        }
+        ancestors_last.push(last);
+    }
+    frame.render_widget(Paragraph::new(lines).style(base()), sections[1]);
+    let message = if !tree.message.is_empty() {
+        tree.message.clone()
+    } else if !tree.search.is_empty() {
+        format!("Find: {} · Ctrl+L/Space: next", tree.search)
+    } else {
+        "Type to find · F2/F5 reload branch · Dot-directories included".into()
+    };
+    frame.render_widget(
+        Paragraph::new(message).style(base().fg(Color::Yellow)),
+        sections[2],
+    );
+    frame.render_widget(
+        Paragraph::new(" ↑↓ select  →/+ expand  ←/− collapse  Enter choose  Esc cancel ")
+            .style(bar()),
+        sections[3],
+    );
 }
