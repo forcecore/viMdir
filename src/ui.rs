@@ -67,10 +67,12 @@ FILES AND COMMANDS
   Alt+-              Reverse sort
 
 SEARCH
-  Type                Find matching filename without hiding entries
+  Type                Find matching filename; capped directories show results
   Enter               Accept and return to Normal mode
   Esc                 Restore previous cursor and search; keep marks
   Backspace / Ctrl+U  Edit / clear query
+  LIMIT 5000          / scans whole directory; refine to narrow results
+  Loading spinner     - \\ | / in status bar; Esc cancels pending read
 
 INPUT
   Enter               Accept input
@@ -186,10 +188,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let status = app
         .entries
         .get(app.cursor)
-        .map(|e| format!("{} · {}", app.status, e.name))
-        .unwrap_or_else(|| app.status.clone());
+        .map(|e| format!("{} · {}", app.status_line(), e.name))
+        .unwrap_or_else(|| app.status_line());
     let status = if matches!(app.modal, Some(Modal::Search { .. })) {
-        format!("/{}  · {}", app.search, app.status)
+        format!("/{}  · {}", app.search, app.status_line())
     } else {
         status
     };
@@ -747,9 +749,13 @@ fn draw_directory_picker(frame: &mut Frame, picker: &mut DirectoryPicker) {
     );
     draw_entries(frame, sections[1], &mut picker.browser);
     let status = if matches!(picker.browser.modal, Some(Modal::Search { .. })) {
-        format!("/{} · {}", picker.browser.search, picker.browser.status)
+        format!(
+            "/{} · {}",
+            picker.browser.search,
+            picker.browser.status_line()
+        )
     } else {
-        picker.browser.status.clone()
+        picker.browser.status_line()
     };
     frame.render_widget(
         Paragraph::new(status).style(base().fg(Color::Yellow)),

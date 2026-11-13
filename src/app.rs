@@ -1,5 +1,6 @@
 use crate::{
     files::{self, Entry, Sort},
+    listing::{Reader, Request},
     tree::{Command as TreeCommand, Tree},
     ui,
 };
@@ -16,7 +17,7 @@ use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 type Screen = Terminal<CrosstermBackend<io::Stdout>>;
@@ -133,6 +134,27 @@ pub enum Modal {
     },
 }
 
+enum LoadKind {
+    Refresh,
+    Navigate,
+    Back,
+    Forward,
+    Search,
+}
+
+struct SearchSnapshot {
+    entries: Vec<Entry>,
+    limited: bool,
+    results: bool,
+}
+
+struct Loading {
+    path: PathBuf,
+    started: Instant,
+    kind: LoadKind,
+    cursor_path: Option<PathBuf>,
+}
+
 pub struct App {
     pub cwd: PathBuf,
     pub entries: Vec<Entry>,
@@ -148,6 +170,11 @@ pub struct App {
     pub modal: Option<Modal>,
     pub quit: bool,
     pub log_path: PathBuf,
+    pub limited: bool,
+    pub search_results: bool,
+    reader: Reader,
+    loading: Option<Loading>,
+    search_snapshot: Option<SearchSnapshot>,
     visual: Option<VisualSelection>,
     pending_g: bool,
     back: Vec<PathBuf>,
@@ -156,11 +183,10 @@ pub struct App {
 }
 
 impl App {
-    fn new(cwd: PathBuf, log_path: PathBuf) -> Result<Self> {
-        let entries = files::list(&cwd, false, Sort::Name, false)?;
-        Ok(Self {
+    fn new(cwd: PathBuf, log_path: PathBuf) -> Self {
+        Self {
             cwd,
-            entries,
+            entries: Vec::new(),
             cursor: 0,
             selected: HashSet::new(),
             columns: 2,
@@ -173,45 +199,162 @@ impl App {
             modal: None,
             quit: false,
             log_path,
+            limited: false,
+            search_results: false,
+            reader: Reader::new(),
+            loading: None,
+            search_snapshot: None,
             visual: None,
             pending_g: false,
             back: Vec::new(),
             forward: Vec::new(),
             pending: Vec::new(),
-        })
+        }
+    }
+
+    fn load(&mut self, path: PathBuf, kind: LoadKind, query: String) -> Result<()> {
+        self.visual = None;
+        self.reader.start(Request {
+            path: path.clone(),
+            hidden: self.hidden,
+            sort: self.sort,
+            reverse: self.reverse,
+            query,
+        });
+        self.loading = Some(Loading {
+            path,
+            kind,
+            started: Instant::now(),
+            cursor_path: self.entries.get(self.cursor).map(|e| e.path.clone()),
+        });
+        self.poll_listing()
     }
 
     fn refresh(&mut self) -> Result<()> {
-        self.visual = None;
-        let path = self.entries.get(self.cursor).map(|e| e.path.clone());
-        self.entries = files::list(&self.cwd, self.hidden, self.sort, self.reverse)?;
-        self.selected
-            .retain(|p| self.entries.iter().any(|e| &e.path == p));
-        self.cursor = path
-            .and_then(|p| self.entries.iter().position(|e| e.path == p))
-            .unwrap_or(self.cursor)
-            .min(self.entries.len().saturating_sub(1));
+        let query = if self.search_results {
+            self.search.clone()
+        } else {
+            String::new()
+        };
+        self.load(self.cwd.clone(), LoadKind::Refresh, query)?;
         Ok(())
     }
 
     fn navigate(&mut self, path: PathBuf) -> Result<()> {
-        let path = path
-            .canonicalize()
-            .with_context(|| format!("Open {}", path.display()))?;
-        let entries = files::list(&path, self.hidden, self.sort, self.reverse)?;
-        let old = std::mem::replace(&mut self.cwd, path);
-        self.back.push(old.clone());
-        self.forward.clear();
-        self.entries = entries;
-        self.cursor = self.entries.iter().position(|e| e.path == old).unwrap_or(0);
-        self.selected.clear();
-        self.visual = None;
-        self.search.clear();
-        self.status = format!("Directory: {}", self.cwd.display());
+        self.load(path, LoadKind::Navigate, String::new())?;
+        Ok(())
+    }
+
+    pub fn busy(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    pub fn status_line(&self) -> String {
+        if let Some(load) = &self.loading {
+            let elapsed = load.started.elapsed();
+            let spinner = ['-', '\\', '|', '/'][(elapsed.as_millis() / 100 % 4) as usize];
+            return if elapsed >= Duration::from_secs(1) {
+                format!(
+                    "{spinner} reading dir {} · Esc cancels",
+                    load.path.display()
+                )
+            } else {
+                format!("{spinner} reading directory · Esc cancels")
+            };
+        }
+        if self.limited {
+            return format!(
+                "LIMIT 5000 · / searches whole directory; refine query · {}",
+                self.status
+            );
+        }
+        if self.search_results {
+            return format!("Search results · Esc restores listing · {}", self.status);
+        }
+        self.status.clone()
+    }
+
+    pub fn poll_listing(&mut self) -> Result<()> {
+        if !self.busy() && !matches!(self.modal, Some(Modal::Search { .. })) {
+            self.search_snapshot = None;
+        }
+        if let Some(Modal::DirectoryPicker(picker)) = &mut self.modal {
+            picker.browser.poll_listing()?;
+        }
+        let Some(result) = self.reader.poll() else {
+            return Ok(());
+        };
+        let Some(load) = self.loading.take() else {
+            return Ok(());
+        };
+        let listing = match result {
+            Ok(listing) => listing,
+            Err(err) => {
+                self.status = format!("[VIMDIR-6] Read {} failed: {err:#}", load.path.display());
+                files::trace(&self.status, &load.path)?;
+                return Ok(());
+            }
+        };
+        match load.kind {
+            LoadKind::Navigate | LoadKind::Back | LoadKind::Forward => {
+                let old = std::mem::replace(&mut self.cwd, listing.path.clone());
+                match load.kind {
+                    LoadKind::Navigate => {
+                        self.back.push(old.clone());
+                        self.forward.clear();
+                    }
+                    LoadKind::Back => {
+                        self.back.pop();
+                        self.forward.push(old.clone());
+                    }
+                    LoadKind::Forward => {
+                        self.forward.pop();
+                        self.back.push(old.clone());
+                    }
+                    _ => unreachable!(),
+                }
+                self.selected.clear();
+                self.search.clear();
+                self.search_results = false;
+                self.cursor = listing
+                    .entries
+                    .iter()
+                    .position(|e| e.path == old)
+                    .unwrap_or(0);
+                self.status = format!("Directory: {}", self.cwd.display());
+            }
+            LoadKind::Search => {
+                self.cursor = listing.entries.iter().position(|e| !e.parent).unwrap_or(0);
+                self.status = if listing.entries.iter().any(|e| !e.parent) {
+                    "Search match".into()
+                } else {
+                    format!("No match: {}", self.search)
+                };
+            }
+            LoadKind::Refresh => {
+                self.cursor = load
+                    .cursor_path
+                    .and_then(|p| listing.entries.iter().position(|e| e.path == p))
+                    .unwrap_or(self.cursor)
+                    .min(listing.entries.len().saturating_sub(1));
+                if !listing.limited && !self.search_results {
+                    let paths: HashSet<_> = listing.entries.iter().map(|e| &e.path).collect();
+                    self.selected.retain(|p| paths.contains(p));
+                }
+            }
+        }
+        self.cwd = listing.path;
+        self.entries = listing.entries;
+        self.limited = listing.limited;
         Ok(())
     }
 
     fn targets(&self) -> Vec<PathBuf> {
+        if !self.selected.is_empty() {
+            let mut paths: Vec<_> = self.selected.iter().cloned().collect();
+            paths.sort();
+            return paths;
+        }
         self.entries
             .iter()
             .filter(|e| {
@@ -597,20 +740,15 @@ eval "$1""#;
         let Some(path) = path else {
             return Ok(());
         };
-        let entries = files::list(&path, self.hidden, self.sort, self.reverse)?;
-        let old = std::mem::replace(&mut self.cwd, path);
-        if backwards {
-            self.back.pop();
-            self.forward.push(old);
-        } else {
-            self.forward.pop();
-            self.back.push(old);
-        }
-        self.entries = entries;
-        self.cursor = 0;
-        self.selected.clear();
-        self.visual = None;
-        self.search.clear();
+        self.load(
+            path,
+            if backwards {
+                LoadKind::Back
+            } else {
+                LoadKind::Forward
+            },
+            String::new(),
+        )?;
         Ok(())
     }
 
@@ -685,7 +823,7 @@ eval "$1""#;
 
     fn open_destination_browser(&mut self, mut input: InputDialog) -> Result<()> {
         let result = self.destination_start(&input.text).and_then(|path| {
-            let mut browser = Self::new(path, self.log_path.clone())?;
+            let mut browser = Self::new(path, self.log_path.clone());
             browser.hidden = self.hidden;
             browser.sort = self.sort;
             browser.reverse = self.reverse;
@@ -779,6 +917,13 @@ eval "$1""#;
 
     fn start_search(&mut self) {
         self.visual = None;
+        if self.limited || self.search_results {
+            self.search_snapshot = Some(SearchSnapshot {
+                entries: self.entries.clone(),
+                limited: self.limited,
+                results: self.search_results,
+            });
+        }
         self.modal = Some(Modal::Search {
             original_search: std::mem::take(&mut self.search),
             original_cursor: self.cursor,
@@ -807,6 +952,32 @@ eval "$1""#;
 
     fn key(&mut self, key: KeyEvent, terminal: &mut Screen) -> Result<()> {
         if key.kind == KeyEventKind::Release {
+            return Ok(());
+        }
+        // Search editing can supersede its own read. Other pending listings expose
+        // no actionable entries; Esc cancels without changing cwd or history.
+        if self.busy()
+            && !matches!(
+                self.modal,
+                Some(Modal::Search { .. }) | Some(Modal::DirectoryPicker(_))
+            )
+        {
+            match key.code {
+                K::Esc => {
+                    self.reader.cancel();
+                    self.loading = None;
+                    if let Some(snapshot) = self.search_snapshot.take() {
+                        self.entries = snapshot.entries;
+                        self.limited = snapshot.limited;
+                        self.search_results = snapshot.results;
+                        self.search.clear();
+                    }
+                    self.status = "Directory read cancelled".into();
+                }
+                K::Char('q') if self.modal.is_none() => self.quit = true,
+                K::Char('q') if key.modifiers.contains(M::CONTROL) => self.quit = true,
+                _ => {}
+            }
             return Ok(());
         }
         if let Some(modal) = self.modal.take() {
@@ -880,12 +1051,22 @@ eval "$1""#;
                 } => {
                     match key.code {
                         K::Esc => {
+                            self.reader.cancel();
+                            self.loading = None;
+                            if let Some(snapshot) = self.search_snapshot.take() {
+                                self.entries = snapshot.entries;
+                                self.limited = snapshot.limited;
+                                self.search_results = snapshot.results;
+                            }
                             self.search = original_search;
                             self.cursor = original_cursor;
                             self.status = "Search cancelled".into();
                             return Ok(());
                         }
                         K::Enter => {
+                            if self.search_results && !self.busy() {
+                                matched = self.entries.iter().any(|e| !e.parent);
+                            }
                             self.status = if matched {
                                 "Search accepted · n/N next/previous match".into()
                             } else {
@@ -902,7 +1083,11 @@ eval "$1""#;
                         }
                         _ => {}
                     }
-                    if self.search.is_empty() {
+                    if self.search_snapshot.is_some() {
+                        self.search_results = !self.search.is_empty();
+                        self.load(self.cwd.clone(), LoadKind::Search, self.search.clone())?;
+                        matched = true;
+                    } else if self.search.is_empty() {
                         matched = true;
                         self.cursor = original_cursor;
                         self.status = "Search cleared".into();
@@ -1213,6 +1398,10 @@ eval "$1""#;
             K::Esc => {
                 if self.visual.take().is_none() {
                     self.search.clear();
+                    if self.search_results {
+                        self.search_results = false;
+                        self.refresh()?;
+                    }
                 }
                 self.status = "Normal mode · marks preserved".into();
             }
@@ -1230,7 +1419,7 @@ eval "$1""#;
         if let Some(index) = self
             .entries
             .iter()
-            .position(|e| !e.parent && e.name.to_lowercase().contains(&pattern))
+            .position(|e| !e.parent && e.folded_name.contains(&pattern))
         {
             self.cursor = index;
             self.status = "Search match".into();
@@ -1253,7 +1442,7 @@ eval "$1""#;
                 SearchDirection::Backward => (self.cursor + count - delta % count) % count,
             };
             let entry = &self.entries[index];
-            if !entry.parent && entry.name.to_lowercase().contains(&pattern) {
+            if !entry.parent && entry.folded_name.contains(&pattern) {
                 self.cursor = index;
                 return;
             }
@@ -1288,6 +1477,12 @@ impl DirectoryPicker {
         // Search is inline. No other child dialog or file action is allowed here.
         if matches!(self.browser.modal, Some(Modal::Search { .. })) {
             self.browser.key(key, terminal)?;
+            return Ok(PickerCommand::Stay);
+        }
+        if self.browser.busy() {
+            if matches!(key.code, K::Esc | K::Char('q')) {
+                return Ok(PickerCommand::Cancel);
+            }
             return Ok(PickerCommand::Stay);
         }
         match key.code {
@@ -1439,16 +1634,23 @@ pub fn run() -> Result<()> {
     }
     let log_path = files::init_log()?;
     eprintln!("vimdir log: {}", log_path.display());
-    let cwd = start.unwrap_or(std::env::current_dir()?).canonicalize()?;
-    let mut app = App::new(cwd, log_path.clone())?;
+    let initial = start.unwrap_or(std::env::current_dir()?);
+    let cwd = if initial.is_absolute() {
+        initial
+    } else {
+        std::env::current_dir()?.join(initial)
+    };
+    let mut app = App::new(cwd, log_path.clone());
+    app.refresh()?;
     enable_raw_mode()?;
     let guard = TerminalGuard;
     execute!(io::stdout(), EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     terminal.clear()?;
     while !app.quit {
+        app.poll_listing()?;
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
-        if !event::poll(Duration::from_millis(200))? {
+        if !event::poll(Duration::from_millis(50))? {
             continue;
         }
         let Event::Key(key) = event::read()? else {

@@ -8,7 +8,7 @@ use std::{
 };
 
 // A pathological directory must produce an explicit error rather than exhaust memory.
-const MAX_VISIBLE_NODES: usize = 50_000;
+const MAX_VISIBLE_NODES: usize = 5_000;
 
 pub struct Node {
     pub path: PathBuf,

@@ -49,6 +49,7 @@ pub fn trace(action: &str, path: &Path) -> Result<()> {
 pub struct Entry {
     pub path: PathBuf,
     pub name: String,
+    pub folded_name: String,
     pub directory: bool,
     pub link: bool,
     pub executable: bool,
@@ -65,13 +66,42 @@ pub enum Sort {
     Modified,
 }
 
-pub fn list(path: &Path, hidden: bool, sort: Sort, reverse: bool) -> Result<Vec<Entry>> {
+pub const ENTRY_LIMIT: usize = 5_000;
+
+pub struct Listing {
+    pub path: PathBuf,
+    pub entries: Vec<Entry>,
+    pub limited: bool,
+}
+
+pub fn list(
+    path: &Path,
+    hidden: bool,
+    sort: Sort,
+    reverse: bool,
+    query: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<Listing> {
     trace("READ directory", path)?;
+    let canonical = path.canonicalize()?;
+    let path = canonical.as_path();
     let mut entries = Vec::new();
-    for item in fs::read_dir(path).with_context(|| format!("Read {}", path.display()))? {
+    let mut limited = false;
+    let pattern = query.to_lowercase();
+    if cancelled() {
+        bail!("Directory read cancelled");
+    }
+    let mut items = fs::read_dir(path).with_context(|| format!("Read {}", path.display()))?;
+    loop {
+        if cancelled() {
+            bail!("Directory read cancelled");
+        }
+        let Some(item) = items.next() else {
+            break;
+        };
         let item = item?;
         let name = item.file_name().to_string_lossy().into_owned();
-        if !hidden && name.starts_with('.') {
+        if (!hidden && name.starts_with('.')) || !name.to_lowercase().contains(&pattern) {
             continue;
         }
         let meta = fs::symlink_metadata(item.path())?;
@@ -80,6 +110,7 @@ pub fn list(path: &Path, hidden: bool, sort: Sort, reverse: bool) -> Result<Vec<
         let directory = meta.is_dir() || (link && item.path().is_dir());
         entries.push(Entry {
             path: item.path(),
+            folded_name: name.to_lowercase(),
             name,
             directory,
             link,
@@ -88,11 +119,15 @@ pub fn list(path: &Path, hidden: bool, sort: Sort, reverse: bool) -> Result<Vec<
             modified: meta.modified()?,
             parent: false,
         });
+        if entries.len() == ENTRY_LIMIT {
+            limited = true;
+            break;
+        }
     }
     entries.sort_by(|a, b| {
         b.directory.cmp(&a.directory).then_with(|| {
             let order = match sort {
-                Sort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                Sort::Name => a.folded_name.cmp(&b.folded_name),
                 Sort::Extension => a.path.extension().cmp(&b.path.extension()),
                 Sort::Size => a.size_bytes.cmp(&b.size_bytes),
                 Sort::Modified => a.modified.cmp(&b.modified),
@@ -107,6 +142,7 @@ pub fn list(path: &Path, hidden: bool, sort: Sort, reverse: bool) -> Result<Vec<
             Entry {
                 path: parent.to_path_buf(),
                 name: "..".into(),
+                folded_name: "..".into(),
                 directory: true,
                 link: false,
                 executable: false,
@@ -116,7 +152,11 @@ pub fn list(path: &Path, hidden: bool, sort: Sort, reverse: bool) -> Result<Vec<
             },
         );
     }
-    Ok(entries)
+    Ok(Listing {
+        path: canonical,
+        entries,
+        limited,
+    })
 }
 
 pub fn copy(source: &Path, target: &Path) -> Result<()> {
