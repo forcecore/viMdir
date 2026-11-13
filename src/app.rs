@@ -33,8 +33,15 @@ pub enum Action {
     Deselect,
 }
 
+#[derive(Clone, Copy)]
+pub enum DeleteAction {
+    Trash,
+    Permanent,
+}
+
 pub enum Modal {
     Delete {
+        action: DeleteAction,
         targets: Vec<PathBuf>,
         confirm: bool,
     },
@@ -274,23 +281,28 @@ impl App {
         Ok(())
     }
 
-    fn confirm_delete(&mut self) -> Result<()> {
+    fn confirm_delete(&mut self, action: DeleteAction) -> Result<()> {
         let targets = self.targets();
         if targets.is_empty() {
             bail!("No entries selected");
         }
         self.modal = Some(Modal::Delete {
+            action,
             targets,
             confirm: false,
         });
         Ok(())
     }
 
-    fn delete(&mut self, targets: Vec<PathBuf>) -> Result<()> {
+    fn delete(&mut self, targets: Vec<PathBuf>, action: DeleteAction) -> Result<()> {
         for path in &targets {
-            files::remove(path).with_context(|| {
+            let result = match action {
+                DeleteAction::Trash => files::trash(path),
+                DeleteAction::Permanent => files::remove(path),
+            };
+            result.with_context(|| {
                 format!(
-                    "Delete {} (earlier entries may already be deleted)",
+                    "Remove {} (earlier entries may already have been processed)",
                     path.display()
                 )
             })?;
@@ -298,7 +310,11 @@ impl App {
         self.selected.clear();
         self.refresh()?;
         self.status = format!(
-            "Deleted {} {}",
+            "{} {} {}",
+            match action {
+                DeleteAction::Trash => "Trashed",
+                DeleteAction::Permanent => "Deleted",
+            },
             targets.len(),
             if targets.len() == 1 {
                 "entry"
@@ -453,7 +469,7 @@ eval "$1""#;
             1 => self.input(Action::Move),
             2 => self.input(Action::Rename),
             3 => self.input(Action::Mkdir),
-            4 => self.confirm_delete()?,
+            4 => self.confirm_delete(DeleteAction::Trash)?,
             5 => self.viewer()?,
             6 => self.input(Action::Goto),
             7 => self.input(Action::Shell),
@@ -477,6 +493,7 @@ eval "$1""#;
         if let Some(modal) = self.modal.take() {
             match modal {
                 Modal::Delete {
+                    action,
                     targets,
                     mut confirm,
                 } => {
@@ -487,7 +504,7 @@ eval "$1""#;
                         }
                         K::Enter => {
                             if confirm {
-                                return self.delete(targets);
+                                return self.delete(targets, action);
                             }
                             self.status = "Deletion cancelled".into();
                             return Ok(());
@@ -497,7 +514,11 @@ eval "$1""#;
                         K::Char('n' | 'N') => confirm = false,
                         _ => {}
                     }
-                    self.modal = Some(Modal::Delete { targets, confirm });
+                    self.modal = Some(Modal::Delete {
+                        action,
+                        targets,
+                        confirm,
+                    });
                 }
                 Modal::Tree(mut tree) => {
                     let result = tree.key(key, self.rows);
@@ -584,7 +605,7 @@ eval "$1""#;
                 K::Char('x' | 'X') => self.quit = true,
                 K::Char('c' | 'C') => self.input(Action::Copy),
                 K::Char('m' | 'M') => self.input(Action::Move),
-                K::Char('d' | 'D') => self.confirm_delete()?,
+                K::Char('d' | 'D') => self.confirm_delete(DeleteAction::Trash)?,
                 K::Char('r' | 'R') => self.input(Action::Rename),
                 K::Char('v' | 'V') => self.viewer()?,
                 K::Char('z' | 'Z') => {
@@ -681,7 +702,10 @@ eval "$1""#;
             K::Char('-') => self.input(Action::Deselect),
             K::Char('/' | '?') => self.input(Action::Shell),
             K::Insert => self.input(Action::Copy),
-            K::Delete | K::F(8) => self.confirm_delete()?,
+            K::Delete if key.modifiers.contains(M::SHIFT) => {
+                self.confirm_delete(DeleteAction::Permanent)?
+            }
+            K::Delete | K::F(8) => self.confirm_delete(DeleteAction::Trash)?,
             K::F(1) => self.view("MDIR help".into(), ui::HELP.into()),
             K::F(2) => self.input(Action::Rename),
             K::F(3) => self.viewer()?,
@@ -849,15 +873,20 @@ pub fn run() -> Result<()> {
         };
         app.status = format!("[MDIR-1] Operation failed: {err:#}");
         files::trace(&app.status, &app.cwd)?;
+        let mut causes = err
+            .chain()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n\n");
         // A failed mutation may leave partial work. Show the real directory state.
         if let Err(refresh_err) = app.refresh() {
             app.status.push_str(&format!("; refresh: {refresh_err:#}"));
+            causes.push_str(&format!("\n\nDirectory refresh failed: {refresh_err:#}"));
         }
         app.view(
             "Operation failed".into(),
             format!(
-                "{}\n\nLog: {}\n\nEsc to return",
-                app.status,
+                "[MDIR-1] Operation failed\n\n{causes}\n\nLog: {}\n\nEsc to return",
                 app.log_path.display()
             ),
         );

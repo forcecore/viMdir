@@ -1,6 +1,7 @@
 //! Drives the real binary through a PTY; checks shell cwd and file deletion against the filesystem.
 use anyhow::{Context, Result, bail, ensure};
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     io::{ErrorKind, Read, Write},
     os::fd::FromRawFd,
@@ -18,6 +19,17 @@ struct Session {
 
 impl Session {
     fn launch(shell: &str, root: &Path, marker: &Path) -> Result<Self> {
+        let search_path =
+            std::env::var_os("PATH").context("PATH must be set for the shell wrapper")?;
+        Self::launch_with_path(shell, root, marker, &search_path)
+    }
+
+    fn launch_with_path(
+        shell: &str,
+        root: &Path,
+        marker: &Path,
+        search_path: &std::ffi::OsStr,
+    ) -> Result<Self> {
         let (mut master, mut slave) = (-1, -1);
         let size = libc::winsize {
             ws_row: 24,
@@ -67,6 +79,8 @@ exit "$mdir_result""#,
             .env("TERM", "xterm-256color")
             .env("SHELL", shell)
             .env("HOME", root.join("home"))
+            .env("XDG_DATA_HOME", root.join("xdg-data"))
+            .env("PATH", search_path)
             .stdin(Stdio::from(input.try_clone()?))
             .stdout(Stdio::from(input.try_clone()?))
             .stderr(Stdio::from(input))
@@ -253,6 +267,7 @@ fn deletion_confirms_current_or_marked_files_and_preserves_cancelled_files() -> 
             ("Delete", b"\x1b[3~"),
             ("F8", b"\x1b[19~"),
             ("Alt+D", b"\x1bd"),
+            ("Shift+Delete", b"\x1b[3;2~"),
         ];
         // Cancellation controls verify that reaching the dialog alone cannot delete files.
         let confirmations: &[(&str, &[u8])] = &[
@@ -266,6 +281,8 @@ fn deletion_confirms_current_or_marked_files_and_preserves_cancelled_files() -> 
                     for name in ["alpha.txt", "bravo.txt", "keep.txt"] {
                         fs::write(root.join(name), name)?;
                     }
+                    let before = trash_infos(&root)?;
+                    let permanent = *key_name == "Shift+Delete";
                     let marker = root.join("parent-cwd");
                     let mut session = Session::launch("/bin/bash", &root, &marker)?;
                     session.terminal.write_all(b"alpha")?;
@@ -274,7 +291,14 @@ fn deletion_confirms_current_or_marked_files_and_preserves_cancelled_files() -> 
                     }
                     let start = session.output.len();
                     session.terminal.write_all(key)?;
-                    session.wait_for(start, b"Permanently delete ")?;
+                    session.wait_for(
+                        start,
+                        if permanent {
+                            b"Permanently delete"
+                        } else {
+                            b"trash:"
+                        },
+                    )?;
                     ensure!(
                         root.join("alpha.txt").exists() && root.join("bravo.txt").exists(),
                         "Dialog must not delete before confirmation"
@@ -284,7 +308,7 @@ fn deletion_confirms_current_or_marked_files_and_preserves_cancelled_files() -> 
                     session.wait_for(
                         start,
                         if *choice == "Yes" {
-                            b"Deleted"
+                            if permanent { b"Deleted" } else { b"Trashed" }
                         } else {
                             b"cancelled"
                         },
@@ -310,6 +334,48 @@ fn deletion_confirms_current_or_marked_files_and_preserves_cancelled_files() -> 
                             "Cancel must preserve file contents"
                         );
                     }
+                    let after = trash_infos(&root)?;
+                    let added: Vec<_> = after.difference(&before).collect();
+                    let expected_trashed = if delete && !permanent {
+                        if marked { 2 } else { 1 }
+                    } else {
+                        0
+                    };
+                    ensure!(
+                        added.len() == expected_trashed,
+                        "Wrong number of trash entries: {key_name}, {choice}"
+                    );
+                    for info in added {
+                        eprintln!("Reading trash metadata {}", info.display());
+                        let metadata = fs::read_to_string(info)?;
+                        let name = info
+                            .file_name()
+                            .unwrap()
+                            .to_str()
+                            .unwrap()
+                            .strip_suffix(".trashinfo")
+                            .unwrap();
+                        let payload = root.join("xdg-data/Trash/files").join(name);
+                        eprintln!("Reading trashed payload {}", payload.display());
+                        let bytes = fs::read(payload)?;
+                        ensure!(
+                            bytes == b"alpha.txt" || (marked && bytes == b"bravo.txt"),
+                            "Trash payload mismatch"
+                        );
+                        let original = root.join(std::str::from_utf8(&bytes)?);
+                        ensure!(
+                            metadata
+                                .lines()
+                                .any(|line| line == format!("Path={}", original.display())),
+                            "Trash metadata must retain original path"
+                        );
+                        ensure!(
+                            metadata
+                                .lines()
+                                .any(|line| line.starts_with("DeletionDate=")),
+                            "Trash metadata missing deletion date"
+                        );
+                    }
                     eprintln!("PASS {key_name}, marked={marked}, {choice}");
                 }
             }
@@ -317,5 +383,136 @@ fn deletion_confirms_current_or_marked_files_and_preserves_cancelled_files() -> 
         Ok(())
     })();
     fs::remove_dir_all(&root).context("Clean up deletion fixtures")?;
+    result
+}
+
+fn trash_infos(root: &Path) -> Result<BTreeSet<PathBuf>> {
+    let info = root.join("xdg-data/Trash/info");
+    if !info.try_exists()? {
+        return Ok(BTreeSet::new());
+    }
+    fs::read_dir(info)?.map(|entry| Ok(entry?.path())).collect()
+}
+
+#[test]
+fn gio_failure_never_falls_back_to_permanent_deletion() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = std::env::temp_dir().join(format!(
+        "mdir-gio-failure-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        fs::create_dir(root.join("home"))?;
+        let bin = root.join("bin");
+        fs::create_dir(&bin)?;
+        // Keep wrapper utilities available while excluding GIO from PATH.
+        symlink("/usr/bin/mktemp", bin.join("mktemp"))?;
+        symlink("/usr/bin/rm", bin.join("rm"))?;
+        for failure in ["missing", "nonzero exit"] {
+            if failure == "nonzero exit" {
+                let gio = bin.join("gio");
+                fs::write(
+                    &gio,
+                    "#!/bin/sh\nprintf 'injected trash failure\\n' >&2\nexit 1\n",
+                )?;
+                fs::set_permissions(gio, fs::Permissions::from_mode(0o700))?;
+            }
+            fs::write(root.join("alpha.txt"), b"alpha payload")?;
+            fs::write(root.join("bravo.txt"), b"bravo payload")?;
+            let mut session = Session::launch_with_path(
+                "/bin/bash",
+                &root,
+                &root.join("parent-cwd"),
+                bin.as_os_str(),
+            )?;
+            session.terminal.write_all(b"alpha  ")?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b[3~")?;
+            session.wait_for(start, b"trash:")?;
+            let start = session.output.len();
+            session.terminal.write_all(b"y\r")?;
+            session.wait_for(start, b"[MDIR-3]")?;
+            session.terminal.write_all(b"\x1b")?;
+            thread::sleep(Duration::from_millis(100));
+            session.finish()?;
+            eprintln!(
+                "Reading preserved files after gio {failure}: {}",
+                root.display()
+            );
+            ensure!(
+                fs::read(root.join("alpha.txt"))? == b"alpha payload",
+                "GIO failure removed source"
+            );
+            ensure!(
+                fs::read(root.join("bravo.txt"))? == b"bravo payload",
+                "GIO failure removed another marked file"
+            );
+            ensure!(
+                trash_infos(&root)?.is_empty(),
+                "Failure must not report successful trashing"
+            );
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(&root)?;
+    result
+}
+
+#[test]
+fn gio_preserves_directory_payload_and_trashes_symlink_without_following_it() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!(
+        "mdir-gio-tree-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        fs::create_dir(root.join("home"))?;
+        fs::create_dir_all(root.join("alpha-dir/nested"))?;
+        fs::write(root.join("alpha-dir/nested/payload"), b"directory payload")?;
+        fs::create_dir(root.join("keep-dir"))?;
+        fs::write(root.join("keep-dir/safe"), b"untouched target")?;
+        symlink(root.join("keep-dir"), root.join("bravo-link"))?;
+        let mut session = Session::launch("/bin/bash", &root, &root.join("parent-cwd"))?;
+        session.terminal.write_all(b"alpha  ")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[3~")?;
+        session.wait_for(start, b"trash:")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"y\r")?;
+        session.wait_for(start, b"Trashed")?;
+        session.finish()?;
+        eprintln!(
+            "Reading directory payload, symlink, and preserved target in {}",
+            root.display()
+        );
+        ensure!(
+            !root.join("alpha-dir").try_exists()?,
+            "Directory source still present"
+        );
+        ensure!(
+            root.join("bravo-link").symlink_metadata().is_err(),
+            "Symlink source still present"
+        );
+        ensure!(
+            fs::read(root.join("xdg-data/Trash/files/alpha-dir/nested/payload"))?
+                == b"directory payload",
+            "Directory payload lost"
+        );
+        ensure!(
+            fs::read_link(root.join("xdg-data/Trash/files/bravo-link"))? == root.join("keep-dir"),
+            "Trash did not preserve symlink"
+        );
+        ensure!(
+            fs::read(root.join("keep-dir/safe"))? == b"untouched target",
+            "Symlink target was modified"
+        );
+        ensure!(trash_infos(&root)?.len() == 2, "Missing restore metadata");
+        Ok(())
+    })();
+    fs::remove_dir_all(&root)?;
     result
 }

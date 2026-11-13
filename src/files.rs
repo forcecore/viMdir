@@ -8,6 +8,7 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     },
     path::{Path, PathBuf},
+    process::Command,
     sync::Mutex,
     time::SystemTime,
 };
@@ -164,6 +165,38 @@ pub fn move_entry(source: &Path, target: &Path) -> Result<()> {
         return Err(std::io::Error::last_os_error())
             .context("Move failed (cross-filesystem moves require copy then delete)");
     }
+    Ok(())
+}
+
+pub fn trash(path: &Path) -> Result<()> {
+    trace("TRASH via gio", path)?;
+    let output = Command::new("gio")
+        .arg("trash")
+        .arg("--")
+        .arg(path)
+        .output()
+        .context(
+            "[MDIR-3] Could not run gio trash; install GIO or use explicit permanent deletion",
+        )?;
+    if !output.status.success() {
+        bail!(
+            "[MDIR-3] gio trash failed ({})\nPath: {}\n{}",
+            output.status,
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    match path.symlink_metadata() {
+        Ok(_) => bail!(
+            "[MDIR-3] gio reported success but the source still exists: {}",
+            path.display()
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).context("[MDIR-3] Could not verify trashed source was removed");
+        }
+    }
+    trace("TRASHED via gio", path)?;
     Ok(())
 }
 

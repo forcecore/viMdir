@@ -51,7 +51,8 @@ function can change the parent shell's directory. `mdir --help` lists CLI option
 | Alt+M / F6 | Move |
 | Alt+R / F2 | Rename current entry |
 | F7 | Create directory |
-| Alt+D / F8 / Delete | Permanent delete, with Yes/Cancel confirmation |
+| Alt+D / F8 / Delete | Move to trash, with Yes/Cancel confirmation |
+| Shift+Delete | Permanently delete, with separate confirmation |
 | Alt+V / F3, F4, F9 | Viewer, external editor, information |
 | Alt+1 through Alt+6 | Column count (adapted to terminal width) |
 | Alt+N / E / S / T | Sort by name / extension / size / modified |
@@ -93,10 +94,21 @@ Rename always applies to the current entry. Copy/move accept an existing target
 directory, or a new filename for a single entry. Existing targets are refused,
 including dangling symlinks. Directory copies preserve symlinks without following
 them. Moves use Linux's atomic no-replace rename; across filesystems, use copy,
-verify, then delete. Delete is permanent. The confirmation lists affected entries and defaults to
-Cancel. Press Y (or use arrows/Tab) to select **Yes**, then Enter to
-confirm. Esc cancels; Enter on the default Cancel leaves files untouched.
-Deleting a directory includes all of its contents.
+verify, then remove the source. Delete/F8/Alt+D move entries to the desktop trash
+using the `gio trash` executable. GIO must be installed at runtime and on `PATH`;
+no GTK/GIO library or extra dependency is needed to build MDIR. There is no shell
+involved in trashing, and filenames are passed as separate arguments.
+
+Shift+Delete permanently removes entries and explicitly labels its confirmation.
+Both confirmations list affected entries and default to Cancel. Press Y (or use
+arrows/Tab) to select **Yes**, then Enter to confirm. Esc cancels; Enter on the default Cancel leaves files untouched.
+Removing a directory includes all of its contents. Trashed items can be recovered
+through the desktop trash or GIO's restore command; MDIR does not yet include a
+trash browser. `gio trash --list` lists trash entries.
+
+If GIO is missing or a filesystem refuses trashing, MDIR shows the error and
+stops the batch. It never falls back to permanent deletion. Earlier entries in
+the batch may already have been trashed; those remain recoverable.
 
 Operations run in the foreground. An error can leave partial work; the error
 message and operation log identify paths. No automatic retries or rollback.
@@ -128,6 +140,11 @@ or deletes a partial destination automatically.
 path and its permissions, or collapse branches if the visible-node limit was
 reached. Select another branch or press Esc to return.
 
+`[MDIR-3]` means GIO could not trash an entry or its result could not be verified.
+Check whether `gio` is installed and inspect the reported error and source path.
+Fix the cause before retrying, or choose Shift+Delete deliberately if permanent
+removal is desired. No permanent removal is attempted by the trash operation.
+
 This version implements local browsing, MCD, and file management. Archive
 browsing, FTP/SFTP, DOS execution, configurable program keys, and persistent
 settings are not implemented.
@@ -146,8 +163,12 @@ through a pseudo-terminal under Bash, Zsh, and `/bin/sh`. It checks both the nex
 command's working directory and the parent shell's directory after quitting,
 including failed `cd` and subshell negative controls. These shells must be
 installed to run it. Deletion tests cover current and marked files through Delete,
-F8, and Alt+D, with default-Cancel and Esc negative controls and an untouched
-unselected file. Fixtures are disposable and removed afterward.
+F8, Alt+D, and permanent Shift+Delete, with default-Cancel and Esc negative
+controls and an untouched unselected file. Trash tests isolate `XDG_DATA_HOME`,
+verify payloads and original-path metadata, and inject missing/failing GIO to
+verify sources survive without permanent fallback. Directory/symlink tests check
+that contents survive and link targets remain untouched. Fixtures are disposable
+and removed afterward.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.
