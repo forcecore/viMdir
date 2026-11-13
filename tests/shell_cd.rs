@@ -105,7 +105,7 @@ exit "$vimdir_result""#,
             screen: vt100::Parser::new(24.try_into().unwrap(), 100.try_into().unwrap(), 0),
             frames: VecDeque::new(),
         };
-        session.wait_for(0, b"12Menu")?;
+        session.wait_for(0, b"F12Menu")?;
         Ok(session)
     }
 
@@ -174,7 +174,7 @@ exit "$vimdir_result""#,
         self.wait_for(start, b"Press Enter to return")?;
         let start = self.output.len();
         self.terminal.write_all(b"\r")?;
-        self.wait_for(start, b"12Menu")?;
+        self.wait_for(start, b"F12Menu")?;
         // Close an expected error dialog, or clear search/selection after success.
         self.terminal.write_all(b"\x1b")?;
         thread::sleep(Duration::from_millis(100));
@@ -1165,7 +1165,7 @@ fn f9_browser_picks_or_cancels_copy_move_destinations() -> Result<()> {
                     session.wait_for(start, b"[DESTINATION]")?;
                     session.wait_for(start, b"context.txt")?;
                     ensure!(
-                        session.screen.screen().contents().contains("12Menu"),
+                        session.screen.screen().contents().contains("F12Menu"),
                         "Picker must leave the main footer visible"
                     );
                     if mode == "hidden" {

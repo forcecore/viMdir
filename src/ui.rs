@@ -199,13 +199,30 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Paragraph::new(status).style(base().fg(Color::Yellow)),
         parts[4],
     );
-    frame.render_widget(
-        Paragraph::new(
-            " 1Help 2Rename 3View 4Edit 5Refresh 6Move 7Mkdir 8Trash 9Info 10MCD 12Menu",
-        )
-        .style(bar()),
-        parts[5],
-    );
+    let key_style = Style::default().fg(Color::Reset).bg(Color::Reset);
+    let shortcuts = [
+        ("F1", "Help"),
+        ("F2", "Rename"),
+        ("F3", "View"),
+        ("F4", "Edit"),
+        ("F5", "Refresh"),
+        ("F6", "Move"),
+        ("F7", "Mkdir"),
+        ("F8", "Trash"),
+        ("F9", "Info"),
+        ("F10", "MCD"),
+        ("F12", "Menu"),
+    ];
+    let spans: Vec<_> = shortcuts
+        .into_iter()
+        .flat_map(|(key, label)| {
+            [
+                Span::styled(key, key_style),
+                Span::styled(format!("{label} "), bar()),
+            ]
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(bar()), parts[5]);
     if let Some(modal) = &mut app.modal {
         match modal {
             Modal::CrossFilesystemMove {
