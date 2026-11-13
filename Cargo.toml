@@ -1,8 +1,8 @@
 [package]
-name = "mdir"
+name = "vimdir"
 version = "0.1.0"
 edition = "2024"
-description = "An MDIR-inspired keyboard-first terminal file manager"
+description = "A modal terminal file manager with Vim keys, inspired by MDIR"
 license = "MIT"
 
 [dependencies]

@@ -1,4 +1,4 @@
-# mdir · Rust edition
+# vimdir
 
 A Linux terminal file manager inspired by MDIR III: a blue screen, one directory
 spread across columns, Vim-style modes, and keyboard file commands. Written from
@@ -8,12 +8,12 @@ scratch in Rust; `dos/` and `linm/` are references, not build dependencies.
 
 ```sh
 cargo build --release
-export MDIR_BIN="$PWD/target/release/mdir"
-source "$PWD/shell/mdir.sh"
-mdir
+export VIMDIR_BIN="$PWD/target/release/vimdir"
+source "$PWD/shell/vimdir.sh"
+vimdir
 ```
 
-Browse into a directory and press **Alt+X** or **Ctrl+Q**. Your shell changes to
+Browse into a directory and press **q**, **Alt+X**, or **Ctrl+Q**. Your shell changes to
 that directory. The Bash/Zsh function uses a private temporary file containing
 the final path, terminated with NUL; spaces, Unicode, and newlines are supported.
 The file is removed afterward. A failed launch leaves your shell directory alone.
@@ -24,13 +24,17 @@ For a permanent setup:
 cargo install --path . --locked
 ```
 
-Add `source /absolute/path/to/this/repo/shell/mdir.sh` to `~/.bashrc` or `~/.zshrc`.
-Ensure Cargo's binary directory is on `PATH`. Unset `MDIR_BIN` if you previously
+Add `source /absolute/path/to/this/repo/shell/vimdir.sh` to `~/.bashrc` or `~/.zshrc`.
+Ensure Cargo's binary directory is on `PATH`. Unset `VIMDIR_BIN` if you previously
 pointed it at a development binary. The shell function must be sourced: executing
 it as a child script cannot change the invoking shell's directory.
 
-The executable also works directly as `mdir [DIRECTORY]`, but only the shell
-function can change the parent shell's directory. `mdir --help` lists CLI options.
+The executable also works directly as `vimdir [DIRECTORY]`, but only the shell
+function can change the parent shell's directory. `vimdir --help` lists CLI options.
+
+If upgrading from the old `mdir` name, update your shell startup file to source
+`shell/vimdir.sh`, and replace `MDIR_BIN` with `VIMDIR_BIN` if you use that override.
+Start a new shell or run `unset -f mdir` to remove the old shell function.
 
 ## Modes and keys
 
@@ -61,7 +65,7 @@ Typing in a dialog, command, shell input, or Search mode enters text normally.
 | `D` / Shift+Delete | Permanently delete with explicit confirmation |
 | `.` / Alt+Z | Toggle hidden files |
 | `!` | Run a shell command in the displayed directory |
-| `:` | MDIR command input: `cd`, `mkdir`, `q` only |
+| `:` | vimdir command input: `cd`, `mkdir`, `q` only |
 | `q` / Ctrl+Q / Alt+X | Exit to shell |
 | Esc | Leave Visual mode or clear search; preserve marked files |
 
@@ -161,21 +165,21 @@ that copying and removing the sources may take a long time. Cancel is the
 default. Press Y then Enter to proceed; Esc or Enter on Cancel returns to the
 unchanged destination field. Known cross-filesystem batches are detected before
 any entry moves. If the kernel later reports an unexpected cross-device boundary,
-MDIR still asks before copying the remaining entries.
+vimdir still asks before copying the remaining entries.
 
 After approval, each cross-filesystem entry is copied, the destination data and
 directory are synchronized, and only then is its source removed. File contents
 are streamed; whole files are not loaded into memory. A copy/synchronization
 failure preserves that source and may leave a partial destination. Earlier
 entries may already have completed, and a source-cleanup failure can leave data
-at both locations. Inspect the dialog/log and both paths; MDIR does not overwrite
+at both locations. Inspect the dialog/log and both paths; vimdir does not overwrite
 or automatically roll back partial work. Cross-filesystem moves use the same
 permission/metadata rules as copy, described below. Rename (`r`) remains an atomic
 rename; use Move (`m`) to authorize a cross-filesystem transfer.
 
 `d`/Delete/F8/Alt+D move entries to the desktop trash
 using the `gio trash` executable. GIO must be installed at runtime and on `PATH`;
-no GTK/GIO library or extra dependency is needed to build MDIR. There is no shell
+no GTK/GIO library or extra dependency is needed to build vimdir. There is no shell
 involved in trashing, and filenames are passed as separate arguments.
 
 `D`/Shift+Delete permanently removes entries and explicitly labels its confirmation.
@@ -183,10 +187,10 @@ Both confirmations list affected entries and default to Cancel. Press Y (or use
 arrows/Tab) to select **Yes**, then Enter to confirm. Esc cancels; Enter on the
 default Cancel leaves files untouched.
 Removing a directory includes all of its contents. Trashed items can be recovered
-through the desktop trash or GIO's restore command; MDIR does not yet include a
+through the desktop trash or GIO's restore command; vimdir does not yet include a
 trash browser. `gio trash --list` lists trash entries.
 
-If GIO is missing or a filesystem refuses trashing, MDIR shows the error and
+If GIO is missing or a filesystem refuses trashing, vimdir shows the error and
 stops the batch. It never falls back to permanent deletion. Earlier entries in
 the batch may already have been trashed; those remain recoverable.
 
@@ -200,37 +204,37 @@ characters. It is a text preview, not a binary or legacy Korean encoding viewer.
 F4 uses `$EDITOR` as an executable path (no embedded arguments), defaulting to
 `vi`. Shell commands run under `$SHELL -c` (Bash, Zsh, or a POSIX shell) in the displayed
 directory; press Enter after they finish to return. Their final working directory
-is passed back to MDIR, so `cd /`, `cd ..`, `cd "a directory"`, `cd`, and `cd -`
+is passed back to vimdir, so `cd /`, `cd ..`, `cd "a directory"`, `cd`, and `cd -`
 update the browser and the directory returned to your shell on exit. Compound
 commands also report their final directory, including when the last command fails.
 A subshell such as `(cd /)` does not change the command shell's directory.
 `exec` replaces the command shell and bypasses its directory handoff. Executables are not launched by Enter: use
 the shell-command dialog when you want to run one.
 
-Each session prints its log filename (`$TMPDIR/mdir-*.log`, usually `/tmp`).
+Each session prints its log filename (`$TMPDIR/vimdir-*.log`, usually `/tmp`).
 The log records directory reads and file-operation paths, not file contents.
 These logs remain until you remove them or your temporary directory is cleaned.
 
-`[MDIR-1]` means a requested operation failed. Read the dialog and log for the
+`[VIMDIR-1]` means a requested operation failed. Read the dialog and log for the
 source/destination paths, inspect for partial copies, and fix the named cause
 (e.g. permissions or an existing target) before trying again. Nothing retries
 or deletes a partial destination automatically.
 
-`[MDIR-2]` means an MCD branch could not be opened or refreshed. Check the named
+`[VIMDIR-2]` means an MCD branch could not be opened or refreshed. Check the named
 path and its permissions, or collapse branches if the visible-node limit was
 reached. Select another branch or press Esc to return.
 
-`[MDIR-3]` means GIO could not trash an entry or its result could not be verified.
+`[VIMDIR-3]` means GIO could not trash an entry or its result could not be verified.
 Check whether `gio` is installed and inspect the reported error and source path.
 Fix the cause before retrying, or choose Shift+Delete deliberately if permanent
 removal is desired. No permanent removal is attempted by the trash operation.
 
-`[MDIR-4]` means the F9 destination browser could not open or navigate a directory,
+`[VIMDIR-4]` means the F9 destination browser could not open or navigate a directory,
 or could not put its path into the text field. Inspect the named path and
 permissions. The browser or destination field remains open so you can correct
 it or cancel; the pending copy/move is preserved.
 
-`[MDIR-5]` means a cross-filesystem move failed while copying, synchronizing,
+`[VIMDIR-5]` means a cross-filesystem move failed while copying, synchronizing,
 or cleaning up its source. A copy/sync error leaves that source intact; inspect
 and remove any partial destination before retrying. For a cleanup error, the
 copy completed: inspect both paths before deciding which remaining source
@@ -272,7 +276,7 @@ it does not add a runtime dependency to the installed binary.
 Cross-filesystem move tests use actual distinct filesystems and fail if the check
 would be vacuous. Sources default to the system temporary directory and targets
 to this repository's `target/`. If both are on the same filesystem, set
-`MDIR_CROSS_FS_TEST_DIR` to a writable directory on a different filesystem before
+`VIMDIR_CROSS_FS_TEST_DIR` to a writable directory on a different filesystem before
 running `cargo test`. The tests verify pre-copy confirmation, cancellation,
 Unicode/binary payloads, directories, symlinks, cancelled-batch retry, copy
 failure, destination collisions, and source preservation. Fixtures are removed

@@ -58,22 +58,22 @@ impl Session {
             unsafe { libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK) } == 0,
             "F_SETFL failed"
         );
-        let binary = std::env::var_os("MDIR_TEST_BIN")
+        let binary = std::env::var_os("VIMDIR_TEST_BIN")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_mdir")));
-        let wrapper = Path::new(env!("CARGO_MANIFEST_DIR")).join("shell/mdir.sh");
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_vimdir")));
+        let wrapper = Path::new(env!("CARGO_MANIFEST_DIR")).join("shell/vimdir.sh");
         let child = Command::new(shell)
             .arg("-c")
             .arg(
                 r#". "$1"
-export MDIR_BIN="$2"
+export VIMDIR_BIN="$2"
 export OLDPWD="$3/home"
-mdir "$3"
-mdir_result=$?
+vimdir "$3"
+vimdir_result=$?
 command pwd -P > "$4"
-exit "$mdir_result""#,
+exit "$vimdir_result""#,
             )
-            .arg("mdir-regression")
+            .arg("vimdir-regression")
             .arg(wrapper)
             .arg(binary)
             .arg(root)
@@ -197,7 +197,7 @@ exit "$mdir_result""#,
             }
             thread::sleep(Duration::from_millis(10));
         }
-        bail!("MDIR did not exit");
+        bail!("vimdir did not exit");
     }
 }
 
@@ -211,7 +211,7 @@ impl Drop for Session {
 #[test]
 fn shell_cd_updates_browser_and_parent_shell() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
-        "mdir-shell-regression-{}-{}",
+        "vimdir-shell-regression-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
@@ -226,7 +226,7 @@ fn shell_cd_updates_browser_and_parent_shell() -> Result<()> {
             (vec!["cd"], root.join("home")),
             (vec!["cd -"], root.join("home")),
             (vec!["cd /", "cd -"], root.clone()),
-            (vec!["cd /does-not-exist-mdir-regression"], root.clone()),
+            (vec!["cd /does-not-exist-vimdir-regression"], root.clone()),
             (vec!["cd /; false"], PathBuf::from("/")),
             (vec!["(cd /)"], root.clone()),
         ];
@@ -284,7 +284,7 @@ fn shell_cd_updates_browser_and_parent_shell() -> Result<()> {
 #[test]
 fn deletion_confirms_current_or_marked_files_and_preserves_cancelled_files() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
-        "mdir-delete-regression-{}-{}",
+        "vimdir-delete-regression-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
@@ -428,7 +428,7 @@ fn trash_infos(root: &Path) -> Result<BTreeSet<PathBuf>> {
 fn gio_failure_never_falls_back_to_permanent_deletion() -> Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let root = std::env::temp_dir().join(format!(
-        "mdir-gio-failure-{}-{}",
+        "vimdir-gio-failure-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
@@ -463,7 +463,7 @@ fn gio_failure_never_falls_back_to_permanent_deletion() -> Result<()> {
             session.wait_for(start, b"trash:")?;
             let start = session.output.len();
             session.terminal.write_all(b"y\r")?;
-            session.wait_for(start, b"[MDIR-3]")?;
+            session.wait_for(start, b"[VIMDIR-3]")?;
             session.terminal.write_all(b"\x1b")?;
             thread::sleep(Duration::from_millis(100));
             session.finish()?;
@@ -494,7 +494,7 @@ fn gio_failure_never_falls_back_to_permanent_deletion() -> Result<()> {
 fn gio_preserves_directory_payload_and_trashes_symlink_without_following_it() -> Result<()> {
     use std::os::unix::fs::symlink;
     let root = std::env::temp_dir().join(format!(
-        "mdir-gio-tree-{}-{}",
+        "vimdir-gio-tree-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
@@ -550,7 +550,7 @@ fn gio_preserves_directory_payload_and_trashes_symlink_without_following_it() ->
 #[test]
 fn copy_move_destinations_support_typing_nested_tree_and_cancellation() -> Result<()> {
     let fixture = std::env::temp_dir().join(format!(
-        "mdir-destination-regression-{}-{}",
+        "vimdir-destination-regression-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
@@ -718,7 +718,7 @@ fn copy_move_destinations_support_typing_nested_tree_and_cancellation() -> Resul
 #[test]
 fn vim_motions_select_the_expected_entry() -> Result<()> {
     let fixture = std::env::temp_dir().join(format!(
-        "mdir-vim-motions-{}-{}",
+        "vimdir-vim-motions-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
@@ -766,7 +766,7 @@ fn vim_motions_select_the_expected_entry() -> Result<()> {
 #[test]
 fn search_is_explicit_incremental_and_separate_from_normal_actions() -> Result<()> {
     let fixture = std::env::temp_dir().join(format!(
-        "mdir-modal-search-{}-{}",
+        "vimdir-modal-search-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
@@ -840,7 +840,7 @@ fn search_is_explicit_incremental_and_separate_from_normal_actions() -> Result<(
 #[test]
 fn colon_commands_and_history_change_the_parent_shell_directory() -> Result<()> {
     let fixture = std::env::temp_dir().join(format!(
-        "mdir-modal-commands-{}-{}",
+        "vimdir-modal-commands-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
@@ -918,7 +918,7 @@ fn colon_commands_and_history_change_the_parent_shell_directory() -> Result<()> 
         let mut session = Session::launch("/bin/bash", &root, &root.join("parent-cwd"))?;
         let start = session.output.len();
         session.terminal.write_all(b":sort name\r")?;
-        session.wait_for(start, b"Unknown MDIR command")?;
+        session.wait_for(start, b"Unknown vimdir command")?;
         let start = session.output.len();
         session.terminal.write_all(b"\x1b")?;
         session.wait_for(start, b"[NORMAL]")?;
@@ -933,7 +933,7 @@ fn colon_commands_and_history_change_the_parent_shell_directory() -> Result<()> 
 #[test]
 fn visual_ranges_shrink_and_escape_preserves_marks() -> Result<()> {
     let fixture = std::env::temp_dir().join(format!(
-        "mdir-visual-{}-{}",
+        "vimdir-visual-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
@@ -1029,7 +1029,7 @@ fn visual_ranges_shrink_and_escape_preserves_marks() -> Result<()> {
 #[test]
 fn mcd_uses_hjkl_and_an_explicit_search_mode() -> Result<()> {
     let fixture = std::env::temp_dir().join(format!(
-        "mdir-modal-tree-{}-{}",
+        "vimdir-modal-tree-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
@@ -1096,7 +1096,7 @@ fn mcd_uses_hjkl_and_an_explicit_search_mode() -> Result<()> {
 #[test]
 fn f9_browser_picks_or_cancels_copy_move_destinations() -> Result<()> {
     let fixture = std::env::temp_dir().join(format!(
-        "mdir-f9-picker-{}-{}",
+        "vimdir-f9-picker-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
@@ -1289,7 +1289,7 @@ fn f9_browser_picks_or_cancels_copy_move_destinations() -> Result<()> {
 #[test]
 fn f9_browser_shows_files_but_disables_file_actions() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
-        "mdir-f9-readonly-{}-{}",
+        "vimdir-f9-readonly-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
@@ -1397,8 +1397,8 @@ fn cross_fs_fixture() -> Result<(PathBuf, PathBuf)> {
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     );
-    let source = std::env::temp_dir().join(format!("mdir-cross-source-{stamp}"));
-    let target_base = std::env::var_os("MDIR_CROSS_FS_TEST_DIR")
+    let source = std::env::temp_dir().join(format!("vimdir-cross-source-{stamp}"));
+    let target_base = std::env::var_os("VIMDIR_CROSS_FS_TEST_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
     eprintln!(
@@ -1406,14 +1406,14 @@ fn cross_fs_fixture() -> Result<(PathBuf, PathBuf)> {
         target_base.display()
     );
     fs::create_dir_all(&target_base)?;
-    let target = target_base.join(format!("mdir-cross-target-{stamp}"));
+    let target = target_base.join(format!("vimdir-cross-target-{stamp}"));
     fs::create_dir(&source)?;
     fs::create_dir(&target)?;
     if fs::metadata(&source)?.dev() == fs::metadata(&target)?.dev() {
         fs::remove_dir(&source)?;
         fs::remove_dir(&target)?;
         bail!(
-            "Cross-FS test requires distinct filesystems; set MDIR_CROSS_FS_TEST_DIR to a writable directory on another filesystem"
+            "Cross-FS test requires distinct filesystems; set VIMDIR_CROSS_FS_TEST_DIR to a writable directory on another filesystem"
         );
     }
     Ok((source, target))
@@ -1651,7 +1651,7 @@ fn cross_filesystem_copy_failure_or_collision_preserves_sources() -> Result<()> 
             session.wait_for(
                 start,
                 if failure == "unsupported special file" {
-                    b"[MDIR-5]"
+                    b"[VIMDIR-5]"
                 } else {
                     b"Destination already exists"
                 },

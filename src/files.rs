@@ -17,7 +17,7 @@ static LOG: Mutex<Option<File>> = Mutex::new(None);
 
 pub fn init_log() -> Result<PathBuf> {
     let path = std::env::temp_dir().join(format!(
-        "mdir-{}-{}-{}.log",
+        "vimdir-{}-{}-{}.log",
         unsafe { libc::getuid() },
         std::process::id(),
         SystemTime::now()
@@ -197,19 +197,21 @@ pub fn crosses_filesystems(source: &Path, target: &Path) -> Result<bool> {
 pub fn copy_then_remove(source: &Path, target: &Path) -> Result<()> {
     trace("COPY-MOVE start", source)?;
     copy(source, target)
-        .context("[MDIR-5] Cross-filesystem copy failed; source was not removed")?;
+        .context("[VIMDIR-5] Cross-filesystem copy failed; source was not removed")?;
     sync_copied_entry(target)
-        .context("[MDIR-5] Could not synchronize copied data; source was not removed")?;
+        .context("[VIMDIR-5] Could not synchronize copied data; source was not removed")?;
     let parent = target
         .parent()
         .context("Destination needs a parent directory")?;
     trace("SYNC move destination directory", parent)?;
     File::open(parent)
         .and_then(|file| file.sync_all())
-        .context("[MDIR-5] Could not synchronize destination directory; source was not removed")?;
+        .context(
+            "[VIMDIR-5] Could not synchronize destination directory; source was not removed",
+        )?;
     trace("COPY-MOVE copy complete", target)?;
     remove(source)
-        .context("[MDIR-5] Copy completed but source cleanup failed; inspect both locations")?;
+        .context("[VIMDIR-5] Copy completed but source cleanup failed; inspect both locations")?;
     trace("COPY-MOVE complete", target)?;
     Ok(())
 }
@@ -237,11 +239,11 @@ pub fn trash(path: &Path) -> Result<()> {
         .arg(path)
         .output()
         .context(
-            "[MDIR-3] Could not run gio trash; install GIO or use explicit permanent deletion",
+            "[VIMDIR-3] Could not run gio trash; install GIO or use explicit permanent deletion",
         )?;
     if !output.status.success() {
         bail!(
-            "[MDIR-3] gio trash failed ({})\nPath: {}\n{}",
+            "[VIMDIR-3] gio trash failed ({})\nPath: {}\n{}",
             output.status,
             path.display(),
             String::from_utf8_lossy(&output.stderr).trim()
@@ -249,12 +251,12 @@ pub fn trash(path: &Path) -> Result<()> {
     }
     match path.symlink_metadata() {
         Ok(_) => bail!(
-            "[MDIR-3] gio reported success but the source still exists: {}",
+            "[VIMDIR-3] gio reported success but the source still exists: {}",
             path.display()
         ),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => {
-            return Err(err).context("[MDIR-3] Could not verify trashed source was removed");
+            return Err(err).context("[VIMDIR-3] Could not verify trashed source was removed");
         }
     }
     trace("TRASHED via gio", path)?;

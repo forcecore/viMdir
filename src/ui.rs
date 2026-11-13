@@ -25,7 +25,7 @@ pub const MENU: &[&str] = &[
     "MCD directory tree     F10",
 ];
 
-pub const HELP: &str = "MDIR · Modal Rust edition
+pub const HELP: &str = "vimdir · Modal Rust edition
 
 NORMAL / VISUAL
   hjkl / arrows       Move cursor (h/l move between file columns)
@@ -58,8 +58,8 @@ FILES AND COMMANDS
   F9                  File information
   F10                 MCD tree
   F12                 Command menu
-  !                   Run shell command; final cwd returns to MDIR
-  :                   MDIR commands: cd [PATH], mkdir NAME, q
+  !                   Run shell command; final cwd returns to vimdir
+  :                   vimdir commands: cd [PATH], mkdir NAME, q
   q / Ctrl+Q / Alt+X  Exit to shell in this directory*
   . / Alt+Z           Toggle hidden files
   Alt+1..6            Number of columns
@@ -103,7 +103,7 @@ VIEWER
   j/k / arrows        Scroll; PgUp/PgDn; g/G first/last line
   Esc / q / F3        Close viewer
 
-* Source shell/mdir.sh for parent-shell directory integration.
+* Source shell/vimdir.sh for parent-shell directory integration.
 Existing destinations are never overwritten. Trash uses GIO and never
 falls back to permanent deletion. Copy/move failures can leave partial
 work; inspect the error and operation log. Cross-filesystem moves ask
@@ -139,7 +139,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     .split(area);
     frame.render_widget(
         Paragraph::new(format!(
-            " MDIR  [{}]   F1 Help   / Search   : Commands   ! Shell   q Exit",
+            " vimdir  [{}]   F1 Help   / Search   : Commands   ! Shell   q Exit",
             app.mode_label()
         ))
         .style(bar().add_modifier(Modifier::BOLD)),

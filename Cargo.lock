@@ -441,7 +441,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mdir"
+name = "vimdir"
 version = "0.1.0"
 dependencies = [
  "anyhow",

@@ -258,7 +258,7 @@ impl App {
             Action::Mkdir => ("Create directory", String::new()),
             Action::Goto => ("Change directory", self.cwd.display().to_string() + "/"),
             Action::Shell => ("! Shell command in current directory", String::new()),
-            Action::Command => (": MDIR command (cd, mkdir, q)", String::new()),
+            Action::Command => (": vimdir command (cd, mkdir, q)", String::new()),
             Action::Select => ("Select wildcard (* and ?)", "*".into()),
             Action::Deselect => ("Deselect wildcard (* and ?)", "*".into()),
         };
@@ -506,9 +506,9 @@ impl App {
         drop(file);
         // A separate file keeps command output intact and preserves newlines in paths.
         // EXIT also runs for failed commands and explicit `exit` in Bash/Zsh/POSIX shells.
-        let script = r#"trap 'mdir_exit_status=$?; trap - EXIT; command pwd -P > "$MDIR_CWD_FILE" || exit 125; exit "$mdir_exit_status"' EXIT
-if [ "${MDIR_PREVIOUS_CWD+x}" = x ]; then
-    OLDPWD=$MDIR_PREVIOUS_CWD
+        let script = r#"trap 'vimdir_exit_status=$?; trap - EXIT; command pwd -P > "$VIMDIR_CWD_FILE" || exit 125; exit "$vimdir_exit_status"' EXIT
+if [ "${VIMDIR_PREVIOUS_CWD+x}" = x ]; then
+    OLDPWD=$VIMDIR_PREVIOUS_CWD
     export OLDPWD
 fi
 if [ -n "${ZSH_VERSION-}" ]; then
@@ -526,10 +526,10 @@ eval "$1""#;
         command
             .arg("-c")
             .arg(script)
-            .arg("mdir-shell")
+            .arg("vimdir-shell")
             .arg(text)
-            .env("MDIR_CWD_FILE", &handoff);
-        command.env_remove("MDIR_PREVIOUS_CWD");
+            .env("VIMDIR_CWD_FILE", &handoff);
+        command.env_remove("VIMDIR_PREVIOUS_CWD");
         let previous = self
             .back
             .last()
@@ -538,7 +538,7 @@ eval "$1""#;
         if let Some(previous) = previous {
             // Zsh resets OLDPWD and keeps a separate internal previous directory.
             // The script restores OLDPWD and makes its `cd -` use that value.
-            command.env("MDIR_PREVIOUS_CWD", previous);
+            command.env("VIMDIR_PREVIOUS_CWD", previous);
         }
         let execution = self.external(terminal, &mut command);
         let destination = fs::read(&handoff);
@@ -566,7 +566,7 @@ eval "$1""#;
         execute!(io::stdout(), LeaveAlternateScreen)?;
         files::trace("RUN external command in", &self.cwd)?;
         let result = command.current_dir(&self.cwd).status();
-        eprint!("\nPress Enter to return to MDIR...");
+        eprint!("\nPress Enter to return to vimdir...");
         io::stderr().flush()?;
         let mut line = String::new();
         let pause = io::stdin().read_line(&mut line);
@@ -624,7 +624,7 @@ eval "$1""#;
             5 => self.viewer()?,
             6 => self.input(Action::Goto),
             7 => self.input(Action::Shell),
-            8 => self.view("MDIR help".into(), ui::HELP.into()),
+            8 => self.view("vimdir help".into(), ui::HELP.into()),
             9 => self.quit = true,
             10 => self.open_tree()?,
             _ => unreachable!(),
@@ -675,7 +675,7 @@ eval "$1""#;
                 })
             }
             Err(err) => {
-                input.error = format!("[MDIR-2] {err:#}");
+                input.error = format!("[VIMDIR-2] {err:#}");
                 files::trace(&input.error, &self.cwd)?;
                 self.modal = Some(Modal::Input(input));
             }
@@ -704,7 +704,7 @@ eval "$1""#;
                 }))
             }
             Err(err) => {
-                input.error = format!("[MDIR-4] {err:#}");
+                input.error = format!("[VIMDIR-4] {err:#}");
                 files::trace(&input.error, &self.cwd)?;
                 self.modal = Some(Modal::Input(input));
             }
@@ -773,7 +773,7 @@ eval "$1""#;
                 Ok(())
             }
             "q" => bail!(":q does not accept arguments"),
-            _ => bail!("Unknown MDIR command :{name}; supported commands: cd, mkdir, q"),
+            _ => bail!("Unknown vimdir command :{name}; supported commands: cd, mkdir, q"),
         }
     }
 
@@ -862,13 +862,13 @@ eval "$1""#;
                                     self.modal = Some(Modal::Input(picker.input));
                                     return Ok(());
                                 }
-                                Err(err) => picker.browser.status = format!("[MDIR-4] {err:#}"),
+                                Err(err) => picker.browser.status = format!("[VIMDIR-4] {err:#}"),
                             }
                         }
                         Ok(PickerCommand::Stay) => {}
-                        Err(err) => picker.browser.status = format!("[MDIR-4] {err:#}"),
+                        Err(err) => picker.browser.status = format!("[VIMDIR-4] {err:#}"),
                     }
-                    if picker.browser.status.starts_with("[MDIR-4]") {
+                    if picker.browser.status.starts_with("[VIMDIR-4]") {
                         files::trace(&picker.browser.status, &picker.browser.cwd)?;
                     }
                     self.modal = Some(Modal::DirectoryPicker(picker));
@@ -961,7 +961,7 @@ eval "$1""#;
                         Ok(TreeCommand::Choose(path)) => match &mut purpose {
                             TreePurpose::Navigate => match self.navigate(path) {
                                 Ok(()) => return Ok(()),
-                                Err(err) => tree.message = format!("[MDIR-2] {err:#}"),
+                                Err(err) => tree.message = format!("[VIMDIR-2] {err:#}"),
                             },
                             TreePurpose::Destination(input) => match input.set_directory(&path) {
                                 Ok(()) => {
@@ -971,13 +971,13 @@ eval "$1""#;
                                     self.modal = Some(Modal::Input(input));
                                     return Ok(());
                                 }
-                                Err(err) => tree.message = format!("[MDIR-2] {err:#}"),
+                                Err(err) => tree.message = format!("[VIMDIR-2] {err:#}"),
                             },
                         },
                         Ok(TreeCommand::Stay) => {}
-                        Err(err) => tree.message = format!("[MDIR-2] {err:#}"),
+                        Err(err) => tree.message = format!("[VIMDIR-2] {err:#}"),
                     }
-                    if tree.message.starts_with("[MDIR-2]") {
+                    if tree.message.starts_with("[VIMDIR-2]") {
                         files::trace(&tree.message, &tree.nodes[tree.cursor].path)?;
                     }
                     self.modal = Some(Modal::Tree { tree, purpose });
@@ -1189,7 +1189,7 @@ eval "$1""#;
                 self.confirm_delete(DeleteAction::Permanent)?
             }
             K::Delete | K::F(8) => self.confirm_delete(DeleteAction::Trash)?,
-            K::F(1) => self.view("MDIR help".into(), ui::HELP.into()),
+            K::F(1) => self.view("vimdir help".into(), ui::HELP.into()),
             K::F(2) => self.input(Action::Rename),
             K::F(3) => self.viewer()?,
             K::F(4) => {
@@ -1420,7 +1420,7 @@ pub fn run() -> Result<()> {
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
             println!(
-                "mdir [DIRECTORY] [--cwd-file FILE]\n\nModal terminal file manager. q / Alt+X / Ctrl+Q exits. F1 shows help.\n/ searches; : opens MDIR commands; ! runs shell commands.\nSource shell/mdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit."
+                "vimdir [DIRECTORY] [--cwd-file FILE]\n\nModal terminal file manager. q / Alt+X / Ctrl+Q exits. F1 shows help.\n/ searches; : opens vimdir commands; ! runs shell commands.\nSource shell/vimdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit."
             );
             return Ok(());
         }
@@ -1435,10 +1435,10 @@ pub fn run() -> Result<()> {
         }
     }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        bail!("mdir requires an interactive terminal");
+        bail!("vimdir requires an interactive terminal");
     }
     let log_path = files::init_log()?;
-    eprintln!("mdir log: {}", log_path.display());
+    eprintln!("vimdir log: {}", log_path.display());
     let cwd = start.unwrap_or(std::env::current_dir()?).canonicalize()?;
     let mut app = App::new(cwd, log_path.clone())?;
     enable_raw_mode()?;
@@ -1457,7 +1457,7 @@ pub fn run() -> Result<()> {
         let Err(err) = app.key(key, &mut terminal) else {
             continue;
         };
-        app.status = format!("[MDIR-1] Operation failed: {err:#}");
+        app.status = format!("[VIMDIR-1] Operation failed: {err:#}");
         files::trace(&app.status, &app.cwd)?;
         let mut causes = err
             .chain()
@@ -1472,7 +1472,7 @@ pub fn run() -> Result<()> {
         app.view(
             "Operation failed".into(),
             format!(
-                "[MDIR-1] Operation failed\n\n{causes}\n\nLog: {}\n\nEsc to return",
+                "[VIMDIR-1] Operation failed\n\n{causes}\n\nLog: {}\n\nEsc to return",
                 app.log_path.display()
             ),
         );
@@ -1490,6 +1490,6 @@ pub fn run() -> Result<()> {
         file.write_all(app.cwd.as_os_str().as_bytes())?;
         file.write_all(b"\0")?;
     }
-    eprintln!("mdir log: {}", log_path.display());
+    eprintln!("vimdir log: {}", log_path.display());
     Ok(())
 }
