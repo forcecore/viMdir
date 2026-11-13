@@ -103,8 +103,13 @@ filesystem attributes, and modification times are not preserved.
 The viewer reads at most 2 MiB, replaces invalid UTF-8, and strips control
 characters. It is a text preview, not a binary or legacy Korean encoding viewer.
 F4 uses `$EDITOR` as an executable path (no embedded arguments), defaulting to
-`vi`. External commands run under `$SHELL -c` in the displayed directory; press
-Enter after they finish to return. Executables are not launched by Enter: use
+`vi`. Shell commands run under `$SHELL -c` (Bash, Zsh, or a POSIX shell) in the displayed
+directory; press Enter after they finish to return. Their final working directory
+is passed back to MDIR, so `cd /`, `cd ..`, `cd "a directory"`, `cd`, and `cd -`
+update the browser and the directory returned to your shell on exit. Compound
+commands also report their final directory, including when the last command fails.
+A subshell such as `(cd /)` does not change the command shell's directory.
+`exec` replaces the command shell and bypasses its directory handoff. Executables are not launched by Enter: use
 the shell-command dialog when you want to run one.
 
 Each session prints its log filename (`$TMPDIR/mdir-*.log`, usually `/tmp`).
@@ -128,13 +133,16 @@ settings are not implemented.
 
 ```sh
 cargo fmt --check
-cargo clippy --locked -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 cargo build --locked
 ```
 
-There is no automated test suite yet. Verification uses the real executable in a
-pseudo-terminal and disposable files, including Bash/Zsh cwd handoff and
-filesystem checks independent of the UI.
+The shell-directory regression test drives the real executable and shell wrapper
+through a pseudo-terminal under Bash, Zsh, and `/bin/sh`. It checks both the next
+command's working directory and the parent shell's directory after quitting,
+including failed `cd` and subshell negative controls. These shells must be
+installed to run it. Fixtures are disposable and removed afterward.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.

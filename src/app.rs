@@ -210,12 +210,7 @@ impl App {
                 return self.navigate(path);
             }
             Action::Shell => {
-                self.external(
-                    terminal,
-                    Command::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()))
-                        .arg("-c")
-                        .arg(text),
-                )?;
+                self.shell_command(terminal, &text)?;
             }
             Action::Mkdir => {
                 let path = self.path(&text)?;
@@ -313,6 +308,73 @@ impl App {
             self.view(entry.path.display().to_string(), text);
         }
         Ok(())
+    }
+
+    fn shell_command(&mut self, terminal: &mut Screen, text: &str) -> Result<()> {
+        use std::os::unix::{ffi::OsStringExt, fs::OpenOptionsExt};
+
+        let handoff = self.log_path.with_extension("shell-cwd");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&handoff)?;
+        drop(file);
+        // A separate file keeps command output intact and preserves newlines in paths.
+        // EXIT also runs for failed commands and explicit `exit` in Bash/Zsh/POSIX shells.
+        let script = r#"trap 'mdir_exit_status=$?; trap - EXIT; command pwd -P > "$MDIR_CWD_FILE" || exit 125; exit "$mdir_exit_status"' EXIT
+if [ "${MDIR_PREVIOUS_CWD+x}" = x ]; then
+    OLDPWD=$MDIR_PREVIOUS_CWD
+    export OLDPWD
+fi
+if [ -n "${ZSH_VERSION-}" ]; then
+    cd() {
+        if [ "$#" -eq 1 ] && [ "$1" = - ]; then
+            builtin cd -- "$OLDPWD"
+        else
+            builtin cd "$@"
+        fi
+    }
+fi
+eval "$1""#;
+        let mut command =
+            Command::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
+        command
+            .arg("-c")
+            .arg(script)
+            .arg("mdir-shell")
+            .arg(text)
+            .env("MDIR_CWD_FILE", &handoff);
+        command.env_remove("MDIR_PREVIOUS_CWD");
+        let previous = self
+            .back
+            .last()
+            .cloned()
+            .or_else(|| std::env::var_os("OLDPWD").map(PathBuf::from));
+        if let Some(previous) = previous {
+            // Zsh resets OLDPWD and keeps a separate internal previous directory.
+            // The script restores OLDPWD and makes its `cd -` use that value.
+            command.env("MDIR_PREVIOUS_CWD", previous);
+        }
+        let execution = self.external(terminal, &mut command);
+        let destination = fs::read(&handoff);
+        // Clean up even if launching the shell or reading the handoff failed.
+        fs::remove_file(&handoff)?;
+        let mut destination = destination?;
+        if destination.is_empty() {
+            execution?;
+            bail!(
+                "Shell did not report its final directory (requires Bash, Zsh, or a POSIX shell; exec replaces the shell)"
+            );
+        }
+        if destination.pop() != Some(b'\n') {
+            bail!("Invalid shell directory handoff");
+        }
+        let destination = PathBuf::from(std::ffi::OsString::from_vec(destination));
+        if destination != self.cwd {
+            self.navigate(destination)?;
+        }
+        execution
     }
 
     fn external(&mut self, terminal: &mut Screen, command: &mut Command) -> Result<()> {
