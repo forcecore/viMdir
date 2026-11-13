@@ -1,0 +1,13 @@
+[package]
+name = "mdir"
+version = "0.1.0"
+edition = "2024"
+description = "An MDIR-inspired keyboard-first terminal file manager"
+license = "MIT"
+
+[dependencies]
+anyhow = "1.0"
+crossterm = "0.29"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29"] }
+chrono = "0.4"
+libc = "0.2"
