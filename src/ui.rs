@@ -1,4 +1,4 @@
-use crate::app::{Action, App, DeleteAction, DirectoryPicker, Modal, PickerFocus, TreePurpose};
+use crate::app::{App, DeleteAction, DirectoryPicker, Modal, PickerFocus, TreePurpose};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -78,6 +78,8 @@ INPUT
   Enter               Accept input
   Esc                 Cancel input
   Ctrl+U / Backspace  Clear / edit text
+  ! shell: \"$@\"      Marked paths, or highlighted entry if none marked
+  ! shell: \"$1\"      First path; keep quotes around either expansion
   F9 in Copy/Move     Smaller navigation-only destination browser
   F10 in Copy/Move    Choose destination with MCD; Enter fills field
                       Esc in MCD returns to the unchanged field
@@ -449,12 +451,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                         .style(base().fg(Color::Yellow)),
                     rows[2],
                 );
-                if matches!(input.action, Action::Copy | Action::Move) {
-                    frame.render_widget(
-                        Paragraph::new("F9: browser  F10: tree").style(base().fg(Color::Yellow)),
-                        rows[3],
-                    );
-                }
+                frame.render_widget(
+                    Paragraph::new(input.hint.as_str()).style(base().fg(Color::Yellow)),
+                    rows[3],
+                );
             }
             Modal::View {
                 title,

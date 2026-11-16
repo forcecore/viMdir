@@ -48,6 +48,7 @@ pub struct InputDialog {
     pub title: String,
     pub text: String,
     pub error: String,
+    pub hint: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -414,11 +415,25 @@ impl App {
             Action::Select => ("Select wildcard (* and ?)", "*".into()),
             Action::Deselect => ("Deselect wildcard (* and ?)", "*".into()),
         };
+        let hint = match action {
+            Action::Shell => format!(
+                "\"$@\" files · \"$1\" first file · {} {}",
+                self.pending.len(),
+                if self.pending.len() == 1 {
+                    "path"
+                } else {
+                    "paths"
+                }
+            ),
+            Action::Copy | Action::Move => "F9: browser  F10: tree".into(),
+            _ => String::new(),
+        };
         self.modal = Some(Modal::Input(InputDialog {
             action,
             title: title.into(),
             text,
             error: String::new(),
+            hint,
         }));
     }
 
@@ -710,7 +725,9 @@ if [ -n "${ZSH_VERSION-}" ]; then
         fi
     }
 fi
-eval "$1""#;
+vimdir_shell_command=$1
+shift
+eval "$vimdir_shell_command""#;
         let mut command =
             Command::new(std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into()));
         command
@@ -718,6 +735,9 @@ eval "$1""#;
             .arg(script)
             .arg("vimdir-shell")
             .arg(text)
+            // input() captured these logical paths when the shell dialog opened.
+            // Shift off the command in the script so $1/$@ contain only paths.
+            .args(&self.pending)
             .env("VIMDIR_CWD_FILE", &handoff)
             .env("VIMDIR_LOGICAL_CWD", &self.cwd);
         command.env_remove("VIMDIR_PREVIOUS_CWD");
