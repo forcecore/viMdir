@@ -1,6 +1,7 @@
 mod app;
 mod compress;
 mod config;
+mod connections;
 mod files;
 mod listing;
 mod preview;

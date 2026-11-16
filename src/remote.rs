@@ -202,6 +202,20 @@ impl Remote {
         }))
     }
 
+    pub fn check_directory(&self, path: &Path) -> Result<()> {
+        self.trace("READ SFTP initial directory access", path)?;
+        self.runtime
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    self.sftp.fs().open_dir(path).await?.close().await
+                })
+                .await
+                .context("Initial remote directory check timed out")??;
+                Ok::<_, anyhow::Error>(())
+            })
+            .with_context(|| format!("Cannot open remote directory {}", path.display()))
+    }
+
     pub fn list(
         &self,
         path: &Path,

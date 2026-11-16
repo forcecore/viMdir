@@ -36,23 +36,24 @@ impl App {
     }
 
     pub(super) fn connect_remote(&mut self, terminal: &mut Screen, text: &str) -> Result<()> {
-        let words = shlex::split(text).context("Unclosed quote in SSH alias/directory")?;
-        if words.is_empty() || words.len() > 2 {
-            bail!("Enter SSH-alias [remote-directory]");
-        }
+        let words = connections::target(text)?;
         disable_raw_mode()?;
         terminal.show_cursor()?;
         execute!(io::stdout(), LeaveAlternateScreen)?;
         eprintln!("Connecting to {} with OpenSSH...", words[0]);
-        let result = Remote::connect(&words[0]);
+        let result = (|| -> Result<_> {
+            let remote = Remote::connect(&words[0])?;
+            let path = words
+                .get(1)
+                .map(|path| remote.home.join(path))
+                .unwrap_or_else(|| remote.home.clone());
+            remote.check_directory(&path)?;
+            Ok((remote, path))
+        })();
         enable_raw_mode()?;
         execute!(io::stdout(), EnterAlternateScreen)?;
         terminal.clear()?;
-        let remote = result?;
-        let path = words
-            .get(1)
-            .map(|path| remote.home.join(path))
-            .unwrap_or_else(|| remote.home.clone());
+        let (remote, path) = result?;
         let mut browser = App::new(
             remote.home.clone(),
             self.log_path.clone(),

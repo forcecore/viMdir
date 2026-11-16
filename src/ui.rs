@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
 const BLUE: Color = Color::Rgb(0, 0, 128);
@@ -134,6 +134,9 @@ before copying and removing sources; Y then Enter approves, Esc cancels.
 Archive viewing uses your configured viewer; extraction uses Ark.
 SFTP
   s                   Connect: SSH alias [remote directory]; s disconnects
+  Connection prompt   Up/Down recall history; Tab/Shift+Tab complete a prefix
+  Connection editing  Left/Right, Home/End, Backspace/Delete; Ctrl+U clears
+  Connection errors   Keep the input editable; correct it and press Enter again
   Tab                 Switch Local / Remote focus; each side keeps its marks
   c                   Confirm copy from focused side to other directory
   r / m / F7          Rename / move within the active side / mkdir
@@ -310,6 +313,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .unwrap_or_default();
     if let Some(modal) = &mut app.modal {
         match modal {
+            Modal::Connect(prompt) => draw_connection_prompt(frame, prompt),
             Modal::CloseRemote { confirm } => {
                 let popup = centered(area, area.width.saturating_sub(4).min(76), 8);
                 frame.render_widget(Clear, popup);
@@ -1348,5 +1352,89 @@ fn draw_sync(frame: &mut Frame, area: Rect, dialog: &SyncDialog, host: &str) {
             Paragraph::new(content).style(style),
             Rect::new(inner.x, y, inner.width, 1),
         );
+    }
+}
+
+fn draw_connection_prompt(frame: &mut Frame, prompt: &crate::connections::Prompt) {
+    let area = frame.area();
+    let popup = centered(
+        area,
+        area.width.saturating_sub(8).min(100),
+        area.height.saturating_sub(2).min(16),
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .title("SFTP: SSH alias [remote directory]")
+        .style(base().bg(Color::Rgb(0, 70, 110)));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(2),
+        Constraint::Length(3),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+    let cursor_width = Line::from(&prompt.text[..prompt.cursor]).width();
+    let scroll = cursor_width
+        .saturating_sub(inner.width.saturating_sub(1) as usize)
+        .min(u16::MAX as usize) as u16;
+    frame.render_widget(
+        Paragraph::new(prompt.text.as_str())
+            .style(base())
+            .scroll((0, scroll)),
+        rows[0],
+    );
+    frame.render_widget(Paragraph::new("Enter: connect  Esc: cancel  Ctrl+U: clear\nUp/Down: history  Tab/Shift+Tab: complete prefix  Left/Right: edit").style(base().fg(Color::Yellow)), rows[1]);
+    frame.render_widget(
+        Paragraph::new(prompt.error.as_str())
+            .style(base().fg(Color::Yellow))
+            .wrap(Wrap { trim: false }),
+        rows[2],
+    );
+    frame.render_widget(
+        Paragraph::new("Recent connections (newest first):").style(base().fg(CYAN)),
+        rows[3],
+    );
+    let suggestions = prompt.suggestions();
+    let selected = suggestions
+        .iter()
+        .position(|text| *text == prompt.text)
+        .unwrap_or(0);
+    let start = selected.saturating_sub((rows[4].height as usize).saturating_sub(1));
+    let entries: Vec<_> = suggestions
+        .iter()
+        .skip(start)
+        .take(rows[4].height as usize)
+        .map(|text| {
+            Line::from(Span::styled(
+                *text,
+                if *text == prompt.text { bar() } else { base() },
+            ))
+        })
+        .collect();
+    let entries = if entries.is_empty() {
+        vec![Line::from(
+            "No recent matches; type an SSH alias, e.g. storage /data",
+        )]
+    } else {
+        entries
+    };
+    frame.render_widget(Paragraph::new(entries).style(base()), rows[4]);
+    frame.render_widget(
+        Paragraph::new("Uses OpenSSH config, keys and agent; quote paths containing spaces.")
+            .style(base().fg(Color::Yellow)),
+        rows[5],
+    );
+    if rows[0].width > 0 && rows[0].height > 0 {
+        frame.set_cursor_position((
+            rows[0].x
+                + (cursor_width.saturating_sub(scroll as usize) as u16).min(rows[0].width - 1),
+            rows[0].y,
+        ));
     }
 }

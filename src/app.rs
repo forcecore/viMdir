@@ -1,6 +1,7 @@
 use crate::{
     compress::{Compression, FORMATS, Focus as CompressionFocus, WorkArchive},
     config::Config,
+    connections::{self, Prompt as ConnectionPrompt},
     files::{self, Entry, Sort},
     listing::{Reader, Request},
     preview::{self, Prepared},
@@ -51,7 +52,6 @@ mod remote_actions;
 
 #[derive(Clone, Copy)]
 pub enum Action {
-    Connect,
     Copy,
     Move,
     Rename,
@@ -137,6 +137,7 @@ enum MoveAuthorization {
 }
 
 pub enum Modal {
+    Connect(ConnectionPrompt),
     CloseRemote {
         confirm: bool,
     },
@@ -504,7 +505,6 @@ impl App {
         self.visual = None;
         self.pending = self.targets();
         let (title, text) = match action {
-            Action::Connect => ("SFTP: SSH alias [remote directory]", String::new()),
             Action::Copy => (
                 "Copy to directory (or new filename for one entry)",
                 self.cwd.display().to_string() + "/",
@@ -537,7 +537,6 @@ impl App {
             Action::Deselect => ("Deselect wildcard (* and ?)", "*".into()),
         };
         let hint = match action {
-            Action::Connect => "Uses OpenSSH config, keys and agent; e.g. storage /data".into(),
             Action::Shell => format!(
                 "$@ files · $1 first file · no quotes needed · {} {}",
                 self.pending.len(),
@@ -587,7 +586,6 @@ impl App {
             bail!("Input cannot be empty");
         }
         match action {
-            Action::Connect => return self.connect_remote(terminal, &text),
             Action::Goto => {
                 let path = self.path(&text)?;
                 return self.navigate(path);
@@ -1293,6 +1291,7 @@ eval "$vimdir_shell_command""#;
 
     pub fn mode_label(&self) -> &'static str {
         match &self.modal {
+            Some(Modal::Connect(_)) => "INPUT",
             Some(Modal::Transfer(_)) => "COPY CONFIRM",
             Some(Modal::Sync(_)) => "RSYNC",
             Some(Modal::DirectoryPicker(picker))
@@ -1482,6 +1481,37 @@ eval "$vimdir_shell_command""#;
         }
         if let Some(modal) = self.modal.take() {
             match modal {
+                Modal::Connect(mut prompt) => {
+                    match key.code {
+                        K::Esc => return Ok(()),
+                        K::Enter => {
+                            if let Err(error) = self.connect_remote(terminal, &prompt.text) {
+                                let causes = error
+                                    .chain()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                prompt.error = format!("Connection failed:\n{causes}");
+                                files::trace(
+                                    &format!("[VIMDIR-9] Connection prompt: {error:#}"),
+                                    &self.cwd,
+                                )?;
+                                self.modal = Some(Modal::Connect(prompt));
+                                return Ok(());
+                            }
+                            if let Err(error) = prompt.remember() {
+                                files::trace(
+                                    &format!("[VIMDIR-12] Save connection history: {error:#}"),
+                                    prompt.history_path(),
+                                )?;
+                                self.view("Connected; history not saved".into(), format!("[VIMDIR-12] {error:#}\n\nConnection is open. Check permissions for {}.\n\nEsc to return", prompt.history_path().display()));
+                            }
+                            return Ok(());
+                        }
+                        _ => prompt.edit(key),
+                    }
+                    self.modal = Some(Modal::Connect(prompt));
+                }
                 Modal::CloseRemote { mut confirm } => {
                     match key.code {
                         K::Enter if confirm => return self.disconnect_remote(),
@@ -2019,7 +2049,11 @@ eval "$vimdir_shell_command""#;
         }
         let last = self.entries.len().saturating_sub(1);
         match key.code {
-            K::Char('s') => self.input(Action::Connect),
+            K::Char('s') => {
+                let prompt = ConnectionPrompt::load()?;
+                self.visual = None;
+                self.modal = Some(Modal::Connect(prompt));
+            }
             K::Up | K::Char('k') => self.cursor = self.cursor.saturating_sub(1),
             K::Down | K::Char('j') => self.cursor = (self.cursor + 1).min(last),
             K::Left | K::Char('h') => self.cursor = self.cursor.saturating_sub(self.rows),
