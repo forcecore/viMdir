@@ -3401,7 +3401,7 @@ printf 'compressed fixture' > "$archive"
                 "Folder stem suggestion is wrong"
             );
             let start = session.output.len();
-            session.terminal.write_all(b"\t\t\r")?;
+            session.terminal.write_all(b"\t\t\t\r")?;
             session.wait_for(start, b"Compression cancelled")?;
             ensure!(!root.join("args").exists(), "Cancel button invoked Ark");
             session
@@ -3416,7 +3416,6 @@ printf 'compressed fixture' > "$archive"
                     .contains(&format!("case-{format_index}.tar.zst")),
                 "Multiple-source CWD stem suggestion is wrong"
             );
-            session.terminal.write_all(b"\x1b[Z")?; // Name -> Format
             for _ in 0..format_index {
                 session.terminal.write_all(b"\x1b[C")?;
             }
@@ -3655,9 +3654,7 @@ fn compression_with_real_ark_preserves_contents_in_all_four_formats() -> Result<
             )?;
             let start = session.output.len();
             // Fresh sessions start unmarked; keep.txt is deliberately never selected.
-            session
-                .terminal
-                .write_all(b"/file space\r /folder\r C\x1b[Z")?;
+            session.terminal.write_all(b"/file space\r /folder\r C")?;
             for _ in 0..index {
                 session.terminal.write_all(b"\x1b[C")?;
             }

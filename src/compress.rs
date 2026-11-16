@@ -70,7 +70,7 @@ impl Compression {
             targets,
             name,
             format: 0,
-            focus: Focus::Name,
+            focus: Focus::Format,
             error: String::new(),
         })
     }
