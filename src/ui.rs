@@ -118,7 +118,11 @@ FILE VIEWING
   LESSOPEN/lesspipe    Optional external format previews
   config.yaml         ~/.config/vimdir/config.yaml: viewers, command lists, $path
 
-INTERNAL HELP / INFORMATION
+HELP (F1 / menu Help)
+  $PAGER / less       Full help in your pager; quit to return immediately
+  less keys           / search, n/N next/previous match, q return
+
+INTERNAL INFORMATION / ERRORS
   j/k / arrows        Scroll; PgUp/PgDn; g/G first/last line
   Esc / q / F3        Close dialog
 

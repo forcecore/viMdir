@@ -21,13 +21,30 @@ use std::{
     collections::HashSet,
     fs,
     io::{self, IsTerminal, Write},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 type Screen = Terminal<CrosstermBackend<io::Stdout>>;
+
+fn pager_command(path: &Path) -> Result<Command> {
+    let pager = match std::env::var("PAGER") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => "less".into(),
+        Err(err) => return Err(err).context("PAGER must contain valid UTF-8"),
+    };
+    let words = shlex::split(&pager).context("Invalid PAGER: unmatched quote or escape")?;
+    let (program, args) = words
+        .split_first()
+        .filter(|(program, _)| !program.is_empty())
+        .context("PAGER must name a program, for example less or less -R")?;
+    let mut command = Command::new(program);
+    command.args(args).arg(path);
+    Ok(command)
+}
 
 #[path = "remote_actions.rs"]
 mod remote_actions;
@@ -840,19 +857,7 @@ impl App {
         let (mut command, kind) = if let Some(command) = self.config.viewer_for(path) {
             (command, "Viewer")
         } else {
-            let pager = match std::env::var("PAGER") {
-                Ok(value) => value,
-                Err(std::env::VarError::NotPresent) => "less".into(),
-                Err(err) => return Err(err).context("PAGER must contain valid UTF-8"),
-            };
-            let words = shlex::split(&pager).context("Invalid PAGER: unmatched quote or escape")?;
-            let (program, args) = words
-                .split_first()
-                .filter(|(program, _)| !program.is_empty())
-                .context("PAGER must name a program, for example less or less -R")?;
-            let mut command = Command::new(program);
-            command.args(args).arg(path);
-            (command, "Pager")
+            (pager_command(path)?, "Pager")
         };
         let program = command.get_program().to_os_string();
         let is_less = Path::new(&program)
@@ -874,6 +879,49 @@ impl App {
             return Ok(());
         }
         bail!("{kind} {program:?} exited with {status}")
+    }
+
+    fn help(&mut self, terminal: &mut Screen) -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "vimdir-help-{}-{}.txt",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        files::trace("WRITE pager help", &path)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let result = (|| -> Result<()> {
+            file.write_all(ui::HELP.as_bytes())?;
+            drop(file);
+            files::trace("READ pager help", &path)?;
+            let mut command = pager_command(&path)?;
+            let program = command.get_program().to_os_string();
+            let intro = Path::new(&program)
+                .file_name()
+                .is_some_and(|name| name == "less")
+                .then_some(
+                    "vimdir help: / searches, n/N finds next/previous, q returns to vimdir.",
+                );
+            let status = self.run_external(terminal, &mut command, ReturnToBrowser::Immediately { intro })
+                .with_context(|| format!("Help pager {program:?} failed; check PAGER and that the program is installed"))?;
+            anyhow::ensure!(
+                status.success(),
+                "Help pager {program:?} exited with {status}"
+            );
+            Ok(())
+        })();
+        files::trace("REMOVE pager help", &path)?;
+        fs::remove_file(&path).with_context(|| match &result {
+            Ok(()) => format!("Remove temporary help file {}", path.display()),
+            Err(error) => format!(
+                "{error:#}; also could not remove help file {}",
+                path.display()
+            ),
+        })?;
+        result
     }
 
     fn confirm_extract(&mut self) -> Result<()> {
@@ -1152,7 +1200,7 @@ eval "$vimdir_shell_command""#;
             5 => self.viewer(terminal)?,
             6 => self.input(Action::Goto),
             7 => self.input(Action::Shell),
-            8 => self.view("vimdir help".into(), ui::HELP.into()),
+            8 => self.help(terminal)?,
             9 => self.quit_or_close_remote(),
             10 => self.open_tree()?,
             _ => unreachable!(),
@@ -2046,7 +2094,7 @@ eval "$vimdir_shell_command""#;
                 self.confirm_delete(DeleteAction::Permanent)?
             }
             K::Delete | K::F(8) => self.confirm_delete(DeleteAction::Trash)?,
-            K::F(1) => self.view("vimdir help".into(), ui::HELP.into()),
+            K::F(1) => self.help(terminal)?,
             K::F(2) => self.input(Action::Rename),
             K::F(3) => self.viewer(terminal)?,
             K::F(4) => {
