@@ -97,6 +97,11 @@ enum SearchDirection {
     Backward,
 }
 
+enum ReturnToBrowser {
+    AfterEnter,
+    Immediately,
+}
+
 enum MoveAuthorization {
     AtomicOnly,
     CopyAndRemoveAllowed,
@@ -439,9 +444,9 @@ impl App {
                 let path = self.path(&text)?;
                 return self.navigate(path);
             }
-            Action::Shell => {
-                self.shell_command(terminal, &text)?;
-            }
+            // Shell handoff already refreshes or navigates. Refreshing again
+            // here would cancel a destination listing that is still loading.
+            Action::Shell => return self.shell_command(terminal, &text),
             Action::Command => return self.command(&text),
             Action::Mkdir => {
                 let path = self.path(&text)?;
@@ -626,15 +631,29 @@ impl App {
         });
     }
 
-    fn viewer(&mut self) -> Result<()> {
-        if let Some(entry) = self.entries.get(self.cursor) {
-            if entry.directory {
-                bail!("Select a regular file to view");
-            }
-            let text = files::preview(&entry.path)?;
-            self.view(entry.path.display().to_string(), text);
+    fn viewer(&mut self, terminal: &mut Screen) -> Result<()> {
+        let Some(entry) = self.entries.get(self.cursor) else {
+            return Ok(());
+        };
+        let path = entry.path.clone();
+        files::trace("READ external pager", &path)?;
+        if !fs::metadata(&path)?.is_file() {
+            bail!("Select a regular file to view");
         }
-        Ok(())
+        let pager = match std::env::var("PAGER") {
+            Ok(value) => value,
+            Err(std::env::VarError::NotPresent) => "less".into(),
+            Err(err) => return Err(err).context("PAGER must contain valid UTF-8"),
+        };
+        let words = shlex::split(&pager).context("Invalid PAGER: unmatched quote or escape")?;
+        let (program, args) = words
+            .split_first()
+            .filter(|(program, _)| !program.is_empty())
+            .context("PAGER must name a program, for example less or less -R")?;
+        let mut command = Command::new(program);
+        command.args(args).arg(&path);
+        self.run_external(terminal, &mut command, ReturnToBrowser::Immediately)
+            .with_context(|| format!("Pager {program:?} failed; check that it is installed and PAGER is configured correctly"))
     }
 
     fn shell_command(&mut self, terminal: &mut Screen, text: &str) -> Result<()> {
@@ -707,17 +726,32 @@ eval "$1""#;
     }
 
     fn external(&mut self, terminal: &mut Screen, command: &mut Command) -> Result<()> {
+        self.run_external(terminal, command, ReturnToBrowser::AfterEnter)
+    }
+
+    fn run_external(
+        &mut self,
+        terminal: &mut Screen,
+        command: &mut Command,
+        return_to: ReturnToBrowser,
+    ) -> Result<()> {
+        files::trace("RUN external command in", &self.cwd)?;
         disable_raw_mode()?;
         execute!(io::stdout(), LeaveAlternateScreen)?;
-        files::trace("RUN external command in", &self.cwd)?;
         let result = command
             .current_dir(&self.cwd)
             .env("PWD", &self.cwd)
             .status();
-        eprint!("\nPress Enter to return to vimdir...");
-        io::stderr().flush()?;
-        let mut line = String::new();
-        let pause = io::stdin().read_line(&mut line);
+        let pause = match return_to {
+            ReturnToBrowser::Immediately => Ok(()),
+            ReturnToBrowser::AfterEnter => (|| -> io::Result<()> {
+                eprint!("\nPress Enter to return to vimdir...");
+                io::stderr().flush()?;
+                let mut line = String::new();
+                io::stdin().read_line(&mut line)?;
+                Ok(())
+            })(),
+        };
         // Re-enter the UI even when spawn fails; propagate the concrete error afterward.
         let restore = (|| -> Result<()> {
             enable_raw_mode()?;
@@ -757,14 +791,14 @@ eval "$1""#;
         Ok(())
     }
 
-    pub fn menu_action(&mut self, index: usize) -> Result<()> {
+    pub fn menu_action(&mut self, index: usize, terminal: &mut Screen) -> Result<()> {
         match index {
             0 => self.input(Action::Copy),
             1 => self.input(Action::Move),
             2 => self.input(Action::Rename),
             3 => self.input(Action::Mkdir),
             4 => self.confirm_delete(DeleteAction::Trash)?,
-            5 => self.viewer()?,
+            5 => self.viewer(terminal)?,
             6 => self.input(Action::Goto),
             7 => self.input(Action::Shell),
             8 => self.view("vimdir help".into(), ui::HELP.into()),
@@ -1229,7 +1263,7 @@ eval "$1""#;
                         K::Up | K::Char('k') => {
                             cursor = (cursor + ui::MENU.len() - 1) % ui::MENU.len()
                         }
-                        K::Enter => return self.menu_action(cursor),
+                        K::Enter => return self.menu_action(cursor, terminal),
                         _ => {}
                     }
                     self.modal = Some(Modal::Menu { cursor });
@@ -1252,7 +1286,7 @@ eval "$1""#;
                 K::Char('m' | 'M') => self.input(Action::Move),
                 K::Char('d' | 'D') => self.confirm_delete(DeleteAction::Trash)?,
                 K::Char('r' | 'R') => self.input(Action::Rename),
-                K::Char('v' | 'V') => self.viewer()?,
+                K::Char('v' | 'V') => self.viewer(terminal)?,
                 K::Char('z' | 'Z') => {
                     self.hidden = !self.hidden;
                     self.refresh()?;
@@ -1345,7 +1379,7 @@ eval "$1""#;
                     if entry.directory {
                         self.navigate(entry.path.clone())?;
                     } else {
-                        self.viewer()?;
+                        self.viewer(terminal)?;
                     }
                 }
             }
@@ -1385,7 +1419,7 @@ eval "$1""#;
             K::Delete | K::F(8) => self.confirm_delete(DeleteAction::Trash)?,
             K::F(1) => self.view("vimdir help".into(), ui::HELP.into()),
             K::F(2) => self.input(Action::Rename),
-            K::F(3) => self.viewer()?,
+            K::F(3) => self.viewer(terminal)?,
             K::F(4) => {
                 if let Some(entry) = self.entries.get(self.cursor).filter(|e| !e.directory) {
                     let editor = std::env::var_os("EDITOR").unwrap_or_else(|| "vi".into());
