@@ -78,8 +78,8 @@ INPUT
   Enter               Accept input
   Esc                 Cancel input
   Ctrl+U / Backspace  Clear / edit text
-  ! shell: \"$@\"      Marked paths, or highlighted entry if none marked
-  ! shell: \"$1\"      First path; keep quotes around either expansion
+  ! shell: $@         Marked paths, or highlighted entry if none marked
+  ! shell: $1         First path; no quotes needed (literal vimdir macros)
   F9 in Copy/Move     Smaller navigation-only destination browser
   F10 in Copy/Move    Choose destination with MCD; Enter fills field
                       Esc in MCD returns to the unchanged field

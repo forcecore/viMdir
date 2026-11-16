@@ -346,22 +346,28 @@ the shell-command dialog when you want to run one.
 
 When you open `!`, vimdir snapshots the marked paths. If nothing is marked, it
 uses the highlighted file or directory. The parent entry `..` is excluded, so
-there may be no paths. The input dialog shows the count and syntax hints.
+there may be no paths. The input dialog shows the count and macro hints.
 
 ```sh
-cp -- "$@" /tmp/      # copy all marked files, or the highlighted entry
-eog "$@"             # open the supplied file(s)
-eog "$1"             # open only the first supplied path
-printf '%s\n' "$@"   # inspect the supplied paths
-cd -- "$1"           # enter a highlighted/marked directory
+cp -- $@ /tmp/       # copy all marked files, or the highlighted entry
+eog $@              # open the supplied file(s)
+eog $1              # open only the first supplied path
+printf '%s\n' $@    # inspect the supplied paths
+cd -- $1            # enter a highlighted/marked directory
 ```
 
-Use **`"$@"` with quotes**: each filename remains one argument, including spaces,
-quotes, wildcards, Unicode, newlines, and other filename bytes. Bare `$@` can
-allow splitting and wildcard expansion depending on the shell. `"$1"` is the
-first supplied path; `$#` is their count. These are normal shell positional
-parameters, not vimdir text substitutions. `$path` belongs to viewer configuration
-and is not provided in shell mode.
+**No quotes needed:** `$@` and `$1` are vimdir macros. Before running the command,
+vimdir literally replaces `$@` with `"$@"` and `$1` with `"$1"`. The shell then
+receives paths as separate positional arguments, preserving spaces, quotes,
+wildcards, Unicode, newlines, and other filename bytes. Filenames themselves
+are never inserted into shell source code.
+
+This is simple text replacement everywhere in the command: it does not inspect
+quotes, escapes, comments, or shell syntax. Do **not** add quotes around these
+macros. For native shell expressions in more elaborate commands, use braced
+forms such as `"${@}"` and `"${1}"`, which vimdir leaves unchanged. `$#` still
+reports the path count. `$path` is the viewer-configuration placeholder; vimdir
+does not set a `$path` variable in shell mode.
 
 Marked paths are supplied in deterministic path order. Paths are absolute and
 retain logical symlink names, so they keep referring to the original location
@@ -485,7 +491,7 @@ isolated from the user's `XDG_CONFIG_HOME` and removed afterward.
 
 Shell filename tests drive Bash, Zsh, and `/bin/sh` through the real PTY. They
 check marked-file priority, cursor and directory fallback, exclusion of `..`,
-`"$@"`/`"$1"`/`$#`, deterministic ordering, prompt hints, cancellation, actual
+bare `$@`/`$1` macros and `$#`, deterministic ordering, prompt hints, cancellation, actual
 copies, and cwd handoff. Filenames include spaces, quotes, Unicode, newlines,
 wildcards, shell metacharacters, and non-UTF-8 bytes. Unselected files and
 nonexecuted filename text provide negative controls.

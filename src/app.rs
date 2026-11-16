@@ -417,7 +417,7 @@ impl App {
         };
         let hint = match action {
             Action::Shell => format!(
-                "\"$@\" files · \"$1\" first file · {} {}",
+                "$@ files · $1 first file · no quotes needed · {} {}",
                 self.pending.len(),
                 if self.pending.len() == 1 {
                     "path"
@@ -701,6 +701,9 @@ impl App {
     fn shell_command(&mut self, terminal: &mut Screen, text: &str) -> Result<()> {
         use std::os::unix::{ffi::OsStringExt, fs::OpenOptionsExt};
 
+        // Vimdir macros are literal replacements, not a shell syntax parser.
+        // Paths still travel separately as positional arguments, never as code.
+        let text = text.replace("$@", "\"$@\"").replace("$1", "\"$1\"");
         let handoff = self.log_path.with_extension("shell-cwd");
         let file = fs::OpenOptions::new()
             .write(true)

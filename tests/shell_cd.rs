@@ -2845,7 +2845,7 @@ fn shell_filename_arguments_preserve_the_highlighted_path() -> Result<()> {
         let marker = root.join("cwd");
         let mut session = Session::launch("/bin/bash", &root, &marker)?;
         session.terminal.write_all(b"G")?;
-        session.shell_command("printf '%s\\0' \"$@\" > \"$HOME/args\"")?;
+        session.shell_command("printf '%s\\0' $@ > \"$HOME/args\"")?;
         session.finish()?;
         eprintln!(
             "Reading argument record {}",
@@ -2910,13 +2910,9 @@ fn shell_filename_arguments_cover_marks_copy_first_path_and_cancellation() -> Re
             session.terminal.write_all(b"!")?;
             session.wait_for(start, b"4 paths")?;
             ensure!(
-                session.screen.screen().contents().contains("\"$@\" files")
-                    && session
-                        .screen
-                        .screen()
-                        .contents()
-                        .contains("\"$1\" first file"),
-                "Shell dialog lacks argument hints"
+                session.screen.screen().contents().contains("$@ files")
+                    && session.screen.screen().contents().contains("$1 first file"),
+                "Shell dialog lacks macro hints"
             );
             session.terminal.write_all(b"touch PWNED")?;
             let start = session.output.len();
@@ -2927,7 +2923,8 @@ fn shell_filename_arguments_cover_marks_copy_first_path_and_cancellation() -> Re
                 session.screen.screen().contents().contains("4 marked"),
                 "Cancellation cleared marks"
             );
-            session.shell_command("printf '%s' \"$#\" > \"$HOME/count\"; for arg do printf '%s\\0' \"$arg\"; done > \"$HOME/args\"; printf '%s\\0' \"$1\" > \"$HOME/first\"; cp -- \"$@\" \"$HOME/copied/\"")?;
+            session.shell_command("printf '%s' \"$#\" > \"$HOME/count\"; for arg do printf '%s\\0' \"$arg\"; done > \"$HOME/args\"; printf '%s\\0' $1 > \"$HOME/first\"; cp -- $@ \"$HOME/copied/\"")?;
+            session.shell_command("printf '%s\\0' \"${@}\" > \"$HOME/native-args\"; printf '%s\\0' \"${1}\" > \"$HOME/native-first\"; printf '%s\\0' '$@' '$1' > \"$HOME/macro-literals\"")?;
             sources.sort();
             let mut expected_args = Vec::new();
             for source in &sources {
@@ -2952,6 +2949,19 @@ fn shell_filename_arguments_cover_marks_copy_first_path_and_cancellation() -> Re
                 fs::read(root.join("home/first"))? == expected_first,
                 "$1 was not the first selected path"
             );
+            eprintln!(
+                "Reading native-expression and literal-macro records in {}",
+                root.join("home").display()
+            );
+            ensure!(
+                fs::read(root.join("home/native-args"))? == expected_args
+                    && fs::read(root.join("home/native-first"))? == expected_first,
+                "Braced native shell expressions were changed"
+            );
+            ensure!(
+                fs::read(root.join("home/macro-literals"))? == b"\"$@\"\0\"$1\"\0",
+                "Macros did not use the documented literal replacement semantics"
+            );
             for source in &sources {
                 let copy = root.join("home/copied").join(source.file_name().unwrap());
                 eprintln!("Reading source {source:?} and copy {copy:?}");
@@ -2970,7 +2980,7 @@ fn shell_filename_arguments_cover_marks_copy_first_path_and_cancellation() -> Re
             let start = session.output.len();
             session.terminal.write_all(b"\x1b")?;
             session.wait_for(start, b"[NORMAL]")?;
-            session.shell_command("printf '%s\\0' \"$@\" > \"$HOME/cursor\"")?;
+            session.shell_command("printf '%s\\0' $@ > \"$HOME/cursor\"")?;
             let mut expected_cursor = keep.as_os_str().as_encoded_bytes().to_vec();
             expected_cursor.push(0);
             eprintln!(
@@ -2993,8 +3003,7 @@ fn shell_filename_arguments_cover_marks_copy_first_path_and_cancellation() -> Re
                 "Parent entry was passed as a file"
             );
             session.terminal.write_all(b"/directory\r")?;
-            session
-                .shell_command("cd -- \"$1\"; printf '%s\\0' \"$1\" > \"$HOME/directory-arg\"")?;
+            session.shell_command("cd -- $1; printf '%s\\0' $1 > \"$HOME/directory-arg\"")?;
             session.finish()?;
             let logical_directory = root.join("directory space");
             let mut expected_directory_arg =
