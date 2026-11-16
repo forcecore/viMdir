@@ -1173,6 +1173,9 @@ eval "$vimdir_shell_command""#;
         if key.kind == KeyEventKind::Release {
             return Ok(());
         }
+        if key.code == K::Char('z') && key.modifiers.contains(M::CONTROL) {
+            return self.suspend(terminal);
+        }
         // Search editing can supersede its own read. Other pending listings expose
         // no actionable entries; Esc cancels without changing cwd or history.
         if self.busy()
@@ -1728,6 +1731,26 @@ eval "$vimdir_shell_command""#;
             _ => {}
         }
         self.update_visual_selection();
+        Ok(())
+    }
+
+    fn suspend(&self, terminal: &mut Screen) -> Result<()> {
+        files::trace("SUSPEND terminal job", &self.cwd)?;
+        disable_raw_mode()?;
+        terminal.show_cursor()?;
+        execute!(io::stdout(), LeaveAlternateScreen)?;
+        io::stdout().flush()?;
+        // Stop the foreground process group; fg resumes execution here.
+        let stopped = if unsafe { libc::kill(0, libc::SIGTSTP) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        };
+        enable_raw_mode()?;
+        execute!(io::stdout(), EnterAlternateScreen)?;
+        terminal.clear()?;
+        stopped.context("Could not suspend terminal job")?;
+        files::trace("RESUME terminal job", &self.cwd)?;
         Ok(())
     }
 

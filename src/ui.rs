@@ -64,6 +64,7 @@ FILES AND COMMANDS
   !                   Run shell command; final cwd returns to vimdir
   :                   vimdir commands: cd [PATH], mkdir NAME, q
   q / Ctrl+Q / Alt+X  Exit to shell in this directory*
+  Ctrl+Z              Suspend; use shell fg to resume
   . / Ctrl+H / Alt+Z  Toggle hidden files
   Alt+1..6            Number of columns
   Alt+N/E/S/T         Sort by name/extension/size/modified
