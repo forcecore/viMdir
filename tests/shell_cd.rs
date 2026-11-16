@@ -227,6 +227,37 @@ exit "$vimdir_result""#,
         self.wait_for(start, b"[NORMAL]")
     }
 
+    fn wait_remote_complete(&mut self, start: usize) -> Result<()> {
+        self.wait_active_status(start, "Remote operation complete")
+    }
+
+    fn wait_active_status(&mut self, start: usize, expected: &str) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.pump()?;
+            let text = self.screen.screen().contents();
+            if self.output.len() > start
+                && text
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.contains("[NORMAL]"))
+                && text
+                    .lines()
+                    .rev()
+                    .nth(1)
+                    .is_some_and(|line| line.contains(expected))
+            {
+                return Ok(());
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Remote operation did not complete: {}",
+                self.screen.screen().contents()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn finish(&mut self) -> Result<()> {
         self.terminal.write_all(b"\x11")?;
         self.wait_exit()
@@ -1451,6 +1482,7 @@ fn f9_browser_picks_or_cancels_copy_move_destinations() -> Result<()> {
                         session.terminal.write_all(b"\x1b[20~")?;
                     }
                     session.wait_for(start, b"[INPUT]")?;
+                    session.wait_for(start, b"Hidden:off")?;
                     ensure!(
                         session.screen.screen().contents().contains("Hidden:off"),
                         "Picker hidden toggle changed main browser settings"
@@ -3956,4 +3988,437 @@ fn compression_with_real_ark_preserves_contents_in_all_four_formats() -> Result<
     eprintln!("Removing real Ark fixtures {}", fixture.display());
     fs::remove_dir_all(&fixture)?;
     result
+}
+
+#[test]
+#[ignore = "Run through tests/sftp_e2e.py with its isolated pm2 SSH fixture"]
+fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let fixture =
+        PathBuf::from(std::env::var_os("VIMDIR_SFTP_FIXTURE").context("Use tests/sftp_e2e.py")?);
+    let local = fixture.join("local");
+    let remote = fixture.join("remote space");
+    eprintln!(
+        "Writing local/remote SFTP fixtures {} and {}",
+        local.display(),
+        remote.display()
+    );
+    fs::create_dir_all(local.join("folder-upload"))?;
+    fs::create_dir_all(remote.join("doomed"))?;
+    fs::create_dir(local.join("sync-local"))?;
+    fs::create_dir(remote.join("sync-remote [x]*"))?;
+    let payload: Vec<_> = (0..180_000).map(|index| (index % 251) as u8).collect();
+    let upload = local.join("upload space 한글.txt");
+    let download = remote.join("download ' $.txt");
+    fs::write(&upload, &payload)?;
+    fs::write(&download, b"remote payload")?;
+    fs::write(local.join("keep.txt"), b"unselected local")?;
+    fs::write(remote.join("keep-remote.txt"), b"unselected remote")?;
+    fs::write(local.join("folder-upload/nested.txt"), b"nested payload")?;
+    symlink("../keep.txt", local.join("folder-upload/link"))?;
+    fs::write(remote.join("mutate.txt"), b"mutation payload")?;
+    fs::write(remote.join("doomed/file"), b"delete this")?;
+    symlink(local.join("keep.txt"), remote.join("doomed/outside-link"))?;
+    fs::write(local.join("sync-local/fresh.txt"), b"rsync fresh")?;
+    fs::set_permissions(
+        local.join("sync-local/fresh.txt"),
+        fs::Permissions::from_mode(0o640),
+    )?;
+    fs::write(local.join("sync-local/newer.txt"), b"older source")?;
+    fs::File::open(local.join("sync-local/newer.txt"))?
+        .set_modified(UNIX_EPOCH + Duration::from_secs(100))?;
+    fs::write(
+        remote.join("sync-remote [x]*/newer.txt"),
+        b"newer destination",
+    )?;
+    fs::File::open(remote.join("sync-remote [x]*/newer.txt"))?
+        .set_modified(UNIX_EPOCH + Duration::from_secs(200))?;
+    fs::write(
+        remote.join("sync-remote [x]*/remote-extra.txt"),
+        b"delete only when checked",
+    )?;
+    let path = std::env::join_paths(std::iter::once(fixture.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").context("PATH missing")?),
+    ))?;
+    let marker = fixture.join("shell-cwd");
+    let mut session = Session::launch_with_path("/bin/bash", &local, &marker, &path)?;
+    let start = session.output.len();
+    session.terminal.write_all(b"s")?;
+    session.wait_for(start, b"SFTP: SSH alias")?;
+    session
+        .terminal
+        .write_all(format!("vimdir-e2e '{}'\r", remote.display()).as_bytes())?;
+    session.wait_for(start, b"keep-remote.txt")?;
+    // Mark a remote file first. Local focus/marks must still choose uploads.
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(b"/download\r \t/upload space\r /folder-upload\r /keep\rc")?;
+    session.wait_for(start, b"Copy confirmation")?;
+    session.wait_for(start, b"Copy 2 entries?")?;
+    session.wait_for(start, "Local → Remote".as_bytes())?;
+    ensure!(
+        !remote.join("upload space 한글.txt").exists(),
+        "Copy ran before approval"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\r")?;
+    session.wait_for(start, b"Copy cancelled")?;
+    ensure!(
+        !remote.join("folder-upload").exists(),
+        "Cancelled copy wrote a folder"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"cy\r")?;
+    session.wait_remote_complete(start)?;
+    eprintln!("Reading uploaded payloads in {}", remote.display());
+    ensure!(
+        fs::read(remote.join("upload space 한글.txt"))? == payload,
+        "Upload was truncated/corrupted"
+    );
+    ensure!(
+        fs::read(remote.join("folder-upload/nested.txt"))? == b"nested payload",
+        "Folder copy omitted contents"
+    );
+    ensure!(
+        fs::read_link(remote.join("folder-upload/link"))? == Path::new("../keep.txt"),
+        "Upload followed symlink"
+    );
+    ensure!(
+        !remote.join("keep.txt").exists(),
+        "Copy included unselected local entry"
+    );
+    // Existing outputs must fail and preserve both source and destination.
+    let start = session.output.len();
+    session.terminal.write_all(b"cy\r")?;
+    session.wait_for(start, b"Remote operation failed")?;
+    ensure!(
+        fs::read(remote.join("upload space 한글.txt"))? == payload && fs::read(&upload)? == payload,
+        "Failed copy overwrote/lost payload"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(start, b"[NORMAL]")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\t/keep-remote\rc")?;
+    session.wait_for(start, b"Copy 1 entries?")?;
+    session.wait_for(start, "Remote → Local".as_bytes())?;
+    session.terminal.write_all(b"y\r")?;
+    session.wait_remote_complete(start)?;
+    eprintln!("Reading downloaded file in {}", local.display());
+    ensure!(
+        fs::read(local.join("download ' $.txt"))? == b"remote payload",
+        "Download ignored remote marks"
+    );
+    ensure!(
+        !local.join("keep-remote.txt").exists(),
+        "Download used cursor instead of marked file"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"/mutate\rr\x15renamed.txt\r")?;
+    session.wait_remote_complete(start)?;
+    ensure!(
+        fs::read(remote.join("renamed.txt"))? == b"mutation payload"
+            && !remote.join("mutate.txt").exists(),
+        "Remote rename failed"
+    );
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(b"/renamed\rr\x15keep-remote.txt\r")?;
+    session.wait_for(start, b"Remote operation failed")?;
+    ensure!(
+        fs::read(remote.join("keep-remote.txt"))? == b"unselected remote"
+            && remote.join("renamed.txt").exists(),
+        "Remote rename replaced existing entry"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(start, b"[NORMAL]")?;
+    let start = session.output.len();
+    session.terminal.write_all(b":mkdir 'move dest'\r")?;
+    session.wait_remote_complete(start)?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x01/renamed\rm")?;
+    session.wait_for(start, b"[INPUT]")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x15move dest\r")?;
+    session.wait_remote_complete(start)?;
+    ensure!(
+        fs::read(remote.join("move dest/renamed.txt"))? == b"mutation payload",
+        "Remote move failed"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"/doomed\rd")?;
+    session.wait_for(start, b"Remote trash is unavailable")?;
+    ensure!(
+        remote.join("doomed/file").exists(),
+        "Trash silently became permanent deletion"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(start, b"[NORMAL]")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"Dy\r")?;
+    session.wait_remote_complete(start)?;
+    ensure!(
+        !remote.join("doomed").exists() && fs::read(local.join("keep.txt"))? == b"unselected local",
+        "Remote delete followed a symlink"
+    );
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(b"/sync-remote\r\t/sync-local\rR")?;
+    session.wait_for(start, b"Rsync directory contents")?;
+    for option in [
+        b"[x] -a".as_slice(),
+        b"[x] -u",
+        b"[x] -z",
+        b"[ ] --delete-delay",
+    ] {
+        session.wait_for(start, option)?;
+    }
+    session.wait_for(start, "Local → Remote".as_bytes())?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\r")?; // Cancel is the initial choice.
+    session.wait_for(start, b"[NORMAL]")?;
+    ensure!(
+        !remote.join("sync-remote [x]*/fresh.txt").exists(),
+        "Rsync ran before confirmation"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"R\x1b[A\x1b[A\r")?; // Cancel -> Preview
+    session.wait_for(start, b"Press Enter to return")?;
+    ensure!(
+        !remote.join("sync-remote [x]*/fresh.txt").exists()
+            && remote.join("sync-remote [x]*/remote-extra.txt").exists(),
+        "Preview modified destination"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\r")?;
+    session.wait_for(start, b"Rsync preview complete")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b[B\r")?;
+    session.wait_active_status(start, "Rsync complete")?;
+    eprintln!(
+        "Reading synchronized directory {}",
+        remote.join("sync-remote [x]*").display()
+    );
+    ensure!(
+        fs::read(remote.join("sync-remote [x]*/fresh.txt"))? == b"rsync fresh",
+        "Rsync upload failed"
+    );
+    ensure!(
+        fs::metadata(remote.join("sync-remote [x]*/fresh.txt"))?
+            .permissions()
+            .mode()
+            & 0o777
+            == 0o640,
+        "Archive mode did not preserve permissions"
+    );
+    ensure!(
+        fs::read(remote.join("sync-remote [x]*/newer.txt"))? == b"newer destination",
+        "Default -u overwrote a newer destination"
+    );
+    ensure!(
+        remote.join("sync-remote [x]*/remote-extra.txt").exists(),
+        "Default rsync deleted destination extras"
+    );
+    ensure!(
+        !remote.join("sync-remote [x]*/sync-local").exists(),
+        "Rsync added an unintended directory level"
+    );
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(b"R\x1b[A\x1b[A\x1b[A \x1b[B\x1b[B\r")?;
+    session.wait_active_status(start, "Rsync complete")?;
+    ensure!(
+        !remote.join("sync-remote [x]*/remote-extra.txt").exists(),
+        "Checked deletion did not remove extra entry"
+    );
+    eprintln!(
+        "Writing reverse-sync input {}",
+        remote.join("sync-remote [x]*/pulled.txt").display()
+    );
+    fs::write(remote.join("sync-remote [x]*/pulled.txt"), b"reverse sync")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\tR")?; // Remote focus defaults to Download.
+    session.wait_for(start, "Remote → Local".as_bytes())?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b[B ")?;
+    session.wait_for(start, "Local → Remote".as_bytes())?;
+    let start = session.output.len();
+    session.terminal.write_all(b" ")?;
+    session.wait_for(start, "Remote → Local".as_bytes())?;
+    session
+        .terminal
+        .write_all(b"\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\r")?;
+    session.wait_active_status(start, "Rsync complete")?;
+    ensure!(
+        fs::read(local.join("sync-local/pulled.txt"))? == b"reverse sync",
+        "Rsync reverse direction failed"
+    );
+    eprintln!(
+        "Reading rsync local process cwd {}",
+        fixture.join("rsync-cwd").display()
+    );
+    ensure!(
+        fs::read(fixture.join("rsync-cwd"))? == format!("{}\n", local.display()).as_bytes(),
+        "Remote-focus rsync used a remote path as the local process cwd"
+    );
+    ensure!(
+        fs::read(local.join("keep.txt"))? == b"unselected local"
+            && fs::read(remote.join("keep-remote.txt"))? == b"unselected remote",
+        "Operations changed unrelated files"
+    );
+    // Cancel an actual asynchronous transfer, rather than only its confirmation.
+    let start = session.output.len();
+    session.terminal.write_all(b"\t")?;
+    session.wait_for(start, format!("Path {}", local.display()).as_bytes())?;
+    let cancel_tree = local.join("cancel-tree");
+    eprintln!(
+        "Writing transfer cancellation fixtures {}",
+        cancel_tree.display()
+    );
+    fs::create_dir(&cancel_tree)?;
+    for index in 0..128 {
+        fs::write(cancel_tree.join(format!("file-{index}")), b"cancel payload")?;
+    }
+    // Refresh so the newly created source is available to the browser.
+    let start = session.output.len();
+    session.terminal.write_all(b"\x12")?;
+    session.wait_for(start, b"cancel-tree")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x01/cancel-tree\rcy\r\x1b")?;
+    session.wait_active_status(start, "Remote operation cancelled")?;
+    ensure!(
+        fs::read_dir(&cancel_tree)?.count() == 128
+            && fs::read(cancel_tree.join("file-0"))? == b"cancel payload",
+        "Cancellation lost a source"
+    );
+
+    let browse = remote.join("browse");
+    let many = browse.join("many");
+    eprintln!(
+        "Writing remote navigation and capped-list fixtures {}",
+        browse.display()
+    );
+    fs::create_dir_all(browse.join("child"))?;
+    fs::create_dir(&many)?;
+    fs::write(browse.join(".secret.txt"), b"hidden payload")?;
+    for index in 0..5001 {
+        fs::write(many.join(format!("entry-{index:04}")), b"")?;
+    }
+    // The localhost server's directory order is independently observed on disk.
+    let beyond = fs::read_dir(&many)?
+        .nth(5000)
+        .context("Cap negative control needs an omitted entry")??
+        .file_name();
+    let start = session.output.len();
+    session.terminal.write_all(b"\t\x12")?;
+    session.wait_for(start, b"browse/")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"/browse\r\r")?;
+    session.wait_for(
+        start,
+        format!("Path vimdir-e2e:{}", browse.display()).as_bytes(),
+    )?;
+    ensure!(
+        !session.screen.screen().contents().contains(".secret.txt"),
+        "Hidden files started enabled remotely"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\x08")?;
+    session.wait_for(start, b".secret.txt")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\t")?;
+    session.wait_for(start, b"Hidden:off")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\t/child\r\r")?;
+    session.wait_for(
+        start,
+        format!("Path vimdir-e2e:{}", browse.join("child").display()).as_bytes(),
+    )?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x7f")?;
+    session.wait_for(
+        start,
+        format!("Path vimdir-e2e:{}  ", browse.display()).as_bytes(),
+    )?;
+    let start = session.output.len();
+    session.terminal.write_all(b"H")?;
+    session.wait_for(
+        start,
+        format!("Path vimdir-e2e:{}", browse.join("child").display()).as_bytes(),
+    )?;
+    let start = session.output.len();
+    session.terminal.write_all(b"L")?;
+    session.wait_for(
+        start,
+        format!("Path vimdir-e2e:{}  ", browse.display()).as_bytes(),
+    )?;
+    let start = session.output.len();
+    session.terminal.write_all(b"/many\r\r")?;
+    session.wait_for(start, b"LIMIT 5000")?;
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(format!("/{}\r", beyond.to_string_lossy()).as_bytes())?;
+    session.wait_for(start, b"Search results")?;
+    session.wait_for(start, beyond.as_encoded_bytes())?;
+    // Search beyond the cap must produce an actionable file, not just a status.
+    let start = session.output.len();
+    session.terminal.write_all(b"r")?;
+    session.wait_for(start, b"[INPUT]")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x15found-beyond-cap\r")?;
+    session.wait_remote_complete(start)?;
+    ensure!(
+        many.join("found-beyond-cap").exists() && !many.join(&beyond).exists(),
+        "Remote search did not reach omitted entry"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"s")?;
+    session.wait_for(start, b"SFTP disconnected")?;
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(format!("svimdir-e2e '{}'\r", remote.display()).as_bytes())?;
+    session.wait_for(start, b"keep-remote.txt")?;
+    session.finish()?; // Exit from remote focus still hands the local cwd to Bash.
+    eprintln!("Reading shell cwd {}", marker.display());
+    ensure!(
+        fs::read(&marker)? == format!("{}\n", local.display()).as_bytes(),
+        "Remote path leaked into local shell handoff"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Run through tests/sftp_e2e.py after stopping its isolated SSH server"]
+fn sftp_absent_server_fails_without_changing_files() -> Result<()> {
+    let fixture =
+        PathBuf::from(std::env::var_os("VIMDIR_SFTP_FIXTURE").context("Use tests/sftp_e2e.py")?);
+    let root = fixture.join("absent-local");
+    eprintln!("Writing absent-server negative control {}", root.display());
+    fs::create_dir(&root)?;
+    fs::write(root.join("untouched"), b"negative control")?;
+    let path = std::env::join_paths(std::iter::once(fixture.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").context("PATH missing")?),
+    ))?;
+    let mut session =
+        Session::launch_with_path("/bin/bash", &root, &fixture.join("absent-cwd"), &path)?;
+    let start = session.output.len();
+    session.terminal.write_all(b"svimdir-e2e\r")?;
+    session.wait_for(start, b"Operation failed")?;
+    ensure!(
+        fs::read(root.join("untouched"))? == b"negative control",
+        "Failed connection changed files"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(start, b"[NORMAL]")?;
+    session.finish()?;
+    Ok(())
 }

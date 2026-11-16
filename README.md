@@ -64,6 +64,8 @@ are invoked at runtime for the corresponding actions:
 | Trash | `gio`, as described below |
 | `x` Extract here | `ark` (Qt/KDE runtime dependencies; no Rust bindings) |
 | `C` Compress | `ark`, with support for the selected archive format |
+| `s` SFTP | `ssh` locally; an SSH server with SFTP on the remote host |
+| `R` Directory sync | `rsync` locally and remotely, plus remote shell access over SSH |
 | Shell commands | `$SHELL`, or `/bin/sh` when unset |
 
 Install `less` (typically the `less` package) for default file viewing, or install
@@ -175,6 +177,9 @@ Typing in a dialog, command, shell input, or Search mode enters text normally.
 | `:` | vimdir command input: `cd`, `mkdir`, `q` only |
 | `q` / Ctrl+Q / Alt+X | Exit to shell |
 | Ctrl+Z | Suspend; `fg` resumes in the shell |
+| `s` | Connect/disconnect SFTP in Normal mode |
+| Tab in SFTP mode | Switch Local/Remote focus |
+| `R` in SFTP mode | Synchronize the highlighted directories with rsync |
 | Esc | Leave Visual mode or clear search; preserve marked files |
 
 Search mode edits the query with Backspace or Ctrl+U. Enter accepts it and
@@ -187,7 +192,8 @@ finish the range while keeping its marks.
 
 Function keys remain: F1 help, F2 rename, F3 viewer, F4 external editor, F5
 refresh, F6 move, F7 mkdir, F8 trash, F9 information, F10 MCD, and F12 menu.
-**F11 is unbound.** Alt+1 through Alt+6 set columns. Alt+N/E/S/T sort by
+**F11 is unbound.** Alt+1, Alt+2, and Alt+6 set local columns; Alt+3/4/5 are
+unbound. SFTP mode fixes the layout to two panes. Alt+N/E/S/T sort by
 name/extension/size/modified; Alt+- reverses sorting. Ctrl+R also refreshes.
 
 In text inputs, Ctrl+U clears, Backspace edits, Enter accepts, and Esc cancels.
@@ -259,6 +265,71 @@ branch; cancelling it preserves the browser's logical path. The tree is rebuilt
 around the current directory on each opening; it does not scan the entire disk or maintain an on-disk index.
 A limit of 5,000 visible directories produces an explicit error if reached.
 Unreadable or vanished branches show an error inside MCD and keep the tree open.
+
+## SFTP and directory synchronization
+
+Press **`s`** in Normal mode and enter an SSH alias, optionally followed by a
+remote directory, for example `storage /data` or `storage '/data with spaces'`.
+Without a directory, browsing starts in the remote account's home. OpenSSH
+handles `~/.ssh/config`, identity files, agent authentication, host-key checking,
+ports, and jump hosts. Vimdir temporarily returns the terminal to OpenSSH for
+authentication prompts; it does not read private keys or store passwords.
+
+The left pane is local and the right pane is remote. **Tab** switches focus;
+the `>` label identifies the active side. Each side keeps its own cursor, marks,
+history, search, and hidden-file setting. Enter opens folders, Backspace goes up,
+`H/L` browses history, and `.` or Ctrl+H toggles hidden files. Remote listings
+have the same spinner, cancellation, 5,000-entry display cap, and whole-directory
+search as local listings. Network reads use a separate worker. Press **`s`** again
+to disconnect and restore the previous local column layout. Exiting from either
+side hands the local directory back to your shell.
+
+**Copy (`c`, Insert, Alt+C):** marked entries in the focused pane are sources;
+without marks, the highlighted entry is used. The other pane's current directory
+is the destination. The confirmation shows direction, host, paths, and count;
+No is initially selected. Press **Y then Enter** to copy. Files, nested folders,
+and symbolic links are supported. Existing destinations are refused, including
+existing directories: copy does not merge trees. Sources and marks are preserved.
+Progress shows bytes transferred; Esc cancels. Partial destination files/folders
+may remain after cancellation or failure; inspect the operation log.
+
+**Remote mutations:** `r`/F2 renames the cursor entry, `m`/F6 moves marked/current
+entries to a path on the same server, and F7 or `:mkdir` creates a directory.
+Existing rename/move destinations are refused. Cross-filesystem remote moves fail
+explicitly; cross-machine moves are not implemented. **D/Shift+Delete** performs
+confirmed permanent removal, recursively for folders and without following
+symlinks. Remote `d`/Delete/F8 reports that trash is unavailable; it never turns
+into permanent deletion. Remote viewing/editing, `!`, Ark, MCD, and the command
+menu are unavailable in this version; those actions remain available locally.
+
+**Directory sync (`R`):** highlight a directory in each pane. The dialog captures
+those two paths and defaults to copying contents from the focused side to the
+other side. Directory names may differ; no extra containing folder is added.
+Marks, search, hidden-file settings, and the display cap do not limit the contents
+rsync processes. The operation updates existing destination files.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-a` Archive | On | Recursive archive mode, including symlinks, timestamps, permissions, owner/group, and special files where permitted |
+| `-u` Update | On | Skip destination files with newer timestamps |
+| `-z` Compress | On | Compress data during transfer |
+| `--delete-delay` | Off | Permanently remove destination-only entries after transfer |
+
+Use Up/Down or Tab to change fields and Space/Left/Right to toggle options or
+direction. Cancel starts selected. **Preview** invokes a dry run with itemized
+changes; press Enter after reading it to return to the same dialog. **Sync**
+runs the selected operation. Preview is advisory: files can change before Sync.
+With Archive unchecked, vimdir still uses `-rlt` for recursive copies preserving
+links and timestamps. OpenSSH connection settings are shared with rsync.
+
+SFTP browsing/copy needs no remote shell utilities. Rsync additionally requires
+`rsync` on both machines and permission to execute a remote POSIX shell command;
+an SFTP-only account may therefore browse and copy but cannot synchronize.
+Rsync paths are passed literally, including spaces and wildcard characters;
+non-UTF-8 remote directory names currently require SFTP copy instead of rsync.
+Missing tools and connection failures are reported explicitly. Private SSH
+control folders are transient and logged under the system temporary directory;
+a crash may leave an empty `vimdir-ssh-*` folder.
 
 ## Extract here
 
@@ -500,8 +571,18 @@ and permissions if you intended to view it; declining requires no action.
 `[VIMDIR-8]` means vimdir could not find `ark` for extraction or compression.
 Install Ark and ensure `ark` is available on `PATH`, then retry `x` or `C`.
 
-This version implements local browsing, MCD, and file management. Archive
-browsing, FTP/SFTP, DOS execution, configurable program keys, and persistent
+`[VIMDIR-9]` indicates an SSH/SFTP connection or control-folder cleanup problem.
+Check OpenSSH's messages, your host alias/configuration, remote SFTP access, and
+the logged temporary control-folder path. Reconnect with `s` after correcting it.
+
+`[VIMDIR-10]` records remote operation failures or cancellation. Inspect the source
+and destination paths in the log, permissions, connection state, and any partial
+destination work. Rename/move errors can also indicate an existing target or a
+remote filesystem boundary. Copy failures preserve sources; batch mutations may
+have completed earlier entries before failing.
+
+This version implements local/SFTP browsing, local MCD, and file management. Archive
+browsing, FTP, DOS execution, configurable program keys, and persistent
 settings are not implemented.
 
 ## Development
@@ -512,6 +593,24 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked
 ```
+
+The real-protocol SFTP tests are opt-in and run through a disposable localhost
+SSH server managed in the `vimdir-sftp-e2e` PM2 namespace:
+
+```sh
+source ~/usr/activate_python.sh
+python tests/sftp_e2e.py
+```
+
+This harness additionally requires `pm2`, `sshd`, `ssh-keygen`, `rsync`,
+`hashed_util`, and `logzero`. It generates temporary host/client keys and isolated
+SSH configuration, never reading production keys. It verifies actual uploads,
+downloads, symlinks, mutations, overwrite refusal, cancellation, browsing, capped
+search, rsync defaults/direction/preview/deletion, and local shell cwd handoff.
+An absent-server negative control checks failure without data changes. The
+namespace, fixture files, and test logs are cleaned afterward. For interrupted
+runs, remove the namespace with `pm2 delete vimdir-sftp-e2e` and inspect the logged
+temporary fixture path.
 
 The shell-directory regression test drives the real executable and shell wrapper
 through a pseudo-terminal under Bash, Zsh, and `/bin/sh`. It checks both the next
