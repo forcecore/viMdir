@@ -251,8 +251,13 @@ Unreadable or vanished branches show an error inside MCD and keep the tree open.
 
 ## Extract here
 
-Press **`x`** in the browser to extract the marked archives, or the highlighted
-archive if none are marked. Vimdir invokes the external program directly:
+Press **`x`** in the browser to open extraction confirmation for the marked
+archives, or the highlighted archive if none are marked. The dialog lists the
+archive count, filenames, and destination, with **No** selected by default.
+Press **Y then Enter** to start; **N then Enter**, Enter on the default No, or
+**Esc** cancels while preserving marks. Arrow keys or Tab also switch Yes/No.
+Ark starts only after confirmation, using the captured list of archive paths.
+Vimdir invokes the external program directly:
 
 ```sh
 ark --batch --autodestination --autosubfolder ARCHIVE...
@@ -527,8 +532,9 @@ wildcards, shell metacharacters, and non-UTF-8 bytes. Unselected files and
 nonexecuted filename text provide negative controls.
 
 Extraction shortcut tests put a controlled Ark executable on `PATH` and verify
-flags, literal archive arguments, marked-file priority, directory refresh, retained
-marks, and nonzero/cancelled operation recovery. An isolated `PATH` with no Ark
+confirmation before invocation, default-No/Enter/N/Esc cancellation, flags, literal
+archive arguments, marked-file priority, directory refresh, retained marks, and
+nonzero/cancelled operation recovery. An isolated `PATH` with no Ark
 checks the install alert; Search/input/F9 and parent-entry cases are negative
 controls. Source files and final shell cwd are checked independently on disk.
 

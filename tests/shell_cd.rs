@@ -3087,8 +3087,44 @@ printf 'extracted fixture' > "$ARK_RECORD/extracted.txt"
             if case == "marked" {
                 session.terminal.write_all(b" /bravo\r /keep\r")?;
             }
+            for cancel in [b"\r".as_slice(), b"n\r", b"\x1b", b"yn\r", b"y\x1b"] {
+                let start = session.output.len();
+                session.terminal.write_all(b"x")?;
+                session.wait_for(start, b"Extract confirmation")?;
+                ensure!(
+                    !browser.join("args").exists() && !browser.join("extracted.txt").exists(),
+                    "Ark started before confirmation"
+                );
+                ensure!(
+                    session.screen.screen().contents().contains("Destination:"),
+                    "Confirmation did not show destination"
+                );
+                let start = session.output.len();
+                session.terminal.write_all(cancel)?;
+                session.wait_for(start, b"Extraction cancelled")?;
+                ensure!(
+                    !browser.join("args").exists() && !browser.join("extracted.txt").exists(),
+                    "Cancelled confirmation invoked Ark"
+                );
+                if case == "marked" {
+                    ensure!(
+                        session.screen.screen().contents().contains("2 marked"),
+                        "Cancelled extraction cleared marks"
+                    );
+                }
+            }
             let start = session.output.len();
             session.terminal.write_all(b"x")?;
+            session.wait_for(start, b"Extract confirmation")?;
+            session.terminal.write_all(b"y")?;
+            thread::sleep(Duration::from_millis(50));
+            session.pump()?;
+            ensure!(
+                !browser.join("args").exists(),
+                "Selecting Yes executed before Enter"
+            );
+            let start = session.output.len();
+            session.terminal.write_all(b"\r")?;
             session.wait_for(start, b"ARK_RUNNING")?;
             eprintln!("Reading Ark arguments and cwd in {}", browser.display());
             let args = fs::read(browser.join("args"))?;
@@ -3231,6 +3267,13 @@ fn extract_shortcut_alerts_for_missing_ark_and_does_not_run_in_other_modes() -> 
         session.terminal.write_all(b"/archive\r")?;
         let start = session.output.len();
         session.terminal.write_all(b"x")?;
+        session.wait_for(start, b"Extract confirmation")?;
+        ensure!(
+            !session.screen.screen().contents().contains("Ark required"),
+            "Ark was invoked before approval"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"y\r")?;
         session.wait_for(start, b"Ark required")?;
         session.wait_for(start, b"Install ark")?;
         ensure!(

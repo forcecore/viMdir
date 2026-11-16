@@ -111,6 +111,10 @@ enum MoveAuthorization {
 }
 
 pub enum Modal {
+    Extract {
+        targets: Vec<PathBuf>,
+        confirm: bool,
+    },
     CrossFilesystemMove {
         plan: Vec<(PathBuf, PathBuf)>,
         input: InputDialog,
@@ -698,12 +702,21 @@ impl App {
         bail!("{kind} {program:?} exited with {status}")
     }
 
-    fn extract_here(&mut self, terminal: &mut Screen) -> Result<()> {
+    fn confirm_extract(&mut self) -> Result<()> {
         self.visual = None;
-        let paths = self.targets();
-        if paths.is_empty() {
+        let targets = self.targets();
+        if targets.is_empty() {
             bail!("Select an archive file or mark archives to extract");
         }
+        self.modal = Some(Modal::Extract {
+            targets,
+            confirm: false,
+        });
+        Ok(())
+    }
+
+    fn extract_archives(&mut self, terminal: &mut Screen, paths: Vec<PathBuf>) -> Result<()> {
+        files::trace("EXTRACT approved", &self.cwd)?;
         for path in &paths {
             files::trace("READ extraction archive", path)?;
         }
@@ -1001,7 +1014,9 @@ eval "$vimdir_shell_command""#;
             },
             Some(Modal::Tree { tree, .. }) if tree.searching() => "TREE SEARCH",
             Some(Modal::Tree { .. }) => "TREE",
-            Some(Modal::Delete { .. } | Modal::CrossFilesystemMove { .. }) => "CONFIRM",
+            Some(
+                Modal::Delete { .. } | Modal::CrossFilesystemMove { .. } | Modal::Extract { .. },
+            ) => "CONFIRM",
             Some(Modal::View { .. }) => "VIEW",
             Some(Modal::Menu { .. }) => "MENU",
             None if self.visual.is_some() => "VISUAL",
@@ -1117,6 +1132,24 @@ eval "$vimdir_shell_command""#;
         }
         if let Some(modal) = self.modal.take() {
             match modal {
+                Modal::Extract {
+                    targets,
+                    mut confirm,
+                } => {
+                    match key.code {
+                        K::Enter if confirm => return self.extract_archives(terminal, targets),
+                        K::Enter | K::Esc => {
+                            files::trace("EXTRACT cancelled", &self.cwd)?;
+                            self.status = "Extraction cancelled".into();
+                            return Ok(());
+                        }
+                        K::Char('y' | 'Y') => confirm = true,
+                        K::Char('n' | 'N') => confirm = false,
+                        K::Left | K::Right | K::Tab | K::BackTab => confirm = !confirm,
+                        _ => {}
+                    }
+                    self.modal = Some(Modal::Extract { targets, confirm });
+                }
                 Modal::CrossFilesystemMove {
                     plan,
                     input,
@@ -1457,7 +1490,7 @@ eval "$vimdir_shell_command""#;
             K::Char('c') => self.input(Action::Copy),
             K::Char('m') => self.input(Action::Move),
             K::Char('r') => self.input(Action::Rename),
-            K::Char('x') => self.extract_here(terminal)?,
+            K::Char('x') => self.confirm_extract()?,
             K::Char('d') => self.confirm_delete(DeleteAction::Trash)?,
             K::Char('D') => self.confirm_delete(DeleteAction::Permanent)?,
             K::Char('q') => self.quit = true,

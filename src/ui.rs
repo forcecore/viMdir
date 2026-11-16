@@ -49,7 +49,7 @@ FILES AND COMMANDS
   c / Insert / Alt+C  Copy current/marked entries
   m / F6 / Alt+M      Move current/marked entries
   r / F2 / Alt+R      Rename current entry
-  x                   Extract current/marked archives here with Ark
+  x                   Confirm extraction here with Ark (default No)
   d / Delete / F8     Move current/marked entries to trash
   D / Shift+Delete    Permanently delete, with explicit confirmation
   F3 / Alt+V          View by extension config, or $PAGER / less
@@ -235,6 +235,87 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(Paragraph::new(Line::from(spans)).style(bar()), parts[5]);
     if let Some(modal) = &mut app.modal {
         match modal {
+            Modal::Extract { targets, confirm } => {
+                let height = (targets.len().min(8) as u16 + 7).min(area.height.saturating_sub(2));
+                let popup = centered(area, area.width.saturating_sub(4).min(90), height);
+                frame.render_widget(Clear, popup);
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Double)
+                    .title(" Extract confirmation ")
+                    .title_bottom(" Y/N or ←→/Tab choose · Enter accept · Esc cancel ")
+                    .style(base());
+                let inner = block.inner(popup);
+                frame.render_widget(block, popup);
+                let regions = Layout::vertical([
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                    Constraint::Min(1),
+                    Constraint::Length(1),
+                ])
+                .split(inner);
+                frame.render_widget(
+                    Paragraph::new(format!(
+                        "Extract {} {} here?",
+                        targets.len(),
+                        if targets.len() == 1 {
+                            "archive"
+                        } else {
+                            "archives"
+                        }
+                    ))
+                    .style(base().fg(Color::Yellow)),
+                    regions[0],
+                );
+                frame.render_widget(
+                    Paragraph::new(format!("Destination: {}", app.cwd.display())).style(base()),
+                    regions[1],
+                );
+                let visible = regions[2].height as usize;
+                let count = if targets.len() > visible {
+                    visible.saturating_sub(1)
+                } else {
+                    visible
+                };
+                let mut names: Vec<_> = targets
+                    .iter()
+                    .take(count)
+                    .map(|path| {
+                        Line::from(format!(
+                            "  {}",
+                            path.file_name()
+                                .unwrap_or(path.as_os_str())
+                                .to_string_lossy()
+                        ))
+                    })
+                    .collect();
+                if count < targets.len() {
+                    names.push(Line::from(format!(
+                        "  … and {} more",
+                        targets.len() - count
+                    )));
+                }
+                frame.render_widget(Paragraph::new(names).style(base()), regions[2]);
+                let buttons = Line::from(vec![
+                    Span::styled(
+                        " [ Yes ] ",
+                        if *confirm {
+                            bar().add_modifier(Modifier::BOLD)
+                        } else {
+                            base()
+                        },
+                    ),
+                    Span::styled(
+                        " [ No ] ",
+                        if *confirm {
+                            base()
+                        } else {
+                            bar().add_modifier(Modifier::BOLD)
+                        },
+                    ),
+                ]);
+                frame.render_widget(Paragraph::new(buttons).style(base()), regions[3]);
+            }
             Modal::CrossFilesystemMove {
                 plan,
                 input,
