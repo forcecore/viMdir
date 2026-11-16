@@ -253,7 +253,8 @@ Unreadable or vanished branches show an error inside MCD and keep the tree open.
 
 Press **`x`** in the browser to open extraction confirmation for the marked
 archives, or the highlighted archive if none are marked. The dialog lists the
-archive count, filenames, and destination, with **No** selected by default.
+archive count and filenames under **Input archive(s)**, followed by the output
+folder under **Extract into**, with **No** selected by default.
 Press **Y then Enter** to start; **N then Enter**, Enter on the default No, or
 **Esc** cancels while preserving marks. Arrow keys or Tab also switch Yes/No.
 Ark starts only after confirmation, using the captured list of archive paths.

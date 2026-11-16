@@ -3095,9 +3095,10 @@ printf 'extracted fixture' > "$ARK_RECORD/extracted.txt"
                     !browser.join("args").exists() && !browser.join("extracted.txt").exists(),
                     "Ark started before confirmation"
                 );
+                let screen = session.screen.screen().contents();
                 ensure!(
-                    session.screen.screen().contents().contains("Destination:"),
-                    "Confirmation did not show destination"
+                    screen.contains("Input archive") && screen.contains("Extract into:"),
+                    "Confirmation did not distinguish input archives from output folder"
                 );
                 let start = session.output.len();
                 session.terminal.write_all(cancel)?;

@@ -236,7 +236,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if let Some(modal) = &mut app.modal {
         match modal {
             Modal::Extract { targets, confirm } => {
-                let height = (targets.len().min(8) as u16 + 7).min(area.height.saturating_sub(2));
+                let height = (targets.len().min(8) as u16 + 8).min(area.height.saturating_sub(2));
                 let popup = centered(area, area.width.saturating_sub(4).min(90), height);
                 frame.render_widget(Clear, popup);
                 let block = Block::default()
@@ -252,11 +252,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     Constraint::Length(1),
                     Constraint::Min(1),
                     Constraint::Length(1),
+                    Constraint::Length(1),
                 ])
                 .split(inner);
                 frame.render_widget(
                     Paragraph::new(format!(
-                        "Extract {} {} here?",
+                        "Extract {} {}?",
                         targets.len(),
                         if targets.len() == 1 {
                             "archive"
@@ -268,7 +269,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     regions[0],
                 );
                 frame.render_widget(
-                    Paragraph::new(format!("Destination: {}", app.cwd.display())).style(base()),
+                    Paragraph::new(if targets.len() == 1 {
+                        "Input archive:"
+                    } else {
+                        "Input archives:"
+                    })
+                    .style(base().fg(Color::Yellow)),
                     regions[1],
                 );
                 let visible = regions[2].height as usize;
@@ -296,6 +302,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     )));
                 }
                 frame.render_widget(Paragraph::new(names).style(base()), regions[2]);
+                frame.render_widget(
+                    Paragraph::new(format!("Extract into: {}", app.cwd.join("").display()))
+                        .style(base().fg(Color::Yellow)),
+                    regions[3],
+                );
                 let buttons = Line::from(vec![
                     Span::styled(
                         " [ Yes ] ",
@@ -314,7 +325,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                         },
                     ),
                 ]);
-                frame.render_widget(Paragraph::new(buttons).style(base()), regions[3]);
+                frame.render_widget(Paragraph::new(buttons).style(base()), regions[4]);
             }
             Modal::CrossFilesystemMove {
                 plan,
