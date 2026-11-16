@@ -3991,11 +3991,16 @@ fn compression_with_real_ark_preserves_contents_in_all_four_formats() -> Result<
 }
 
 #[test]
-#[ignore = "Run through tests/sftp_e2e.py with its isolated pm2 SSH fixture"]
+#[ignore = "Run through tests/sftp_e2e.py or tests/sftp_localhost.py"]
 fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let fixture =
-        PathBuf::from(std::env::var_os("VIMDIR_SFTP_FIXTURE").context("Use tests/sftp_e2e.py")?);
+        PathBuf::from(std::env::var_os("VIMDIR_SFTP_FIXTURE").context("Use an SFTP test runner")?);
+    let host = match std::env::var("VIMDIR_SFTP_TEST_HOST") {
+        Ok(host) => host,
+        Err(std::env::VarError::NotPresent) => "vimdir-e2e".into(),
+        Err(error) => return Err(error.into()),
+    };
     let local = fixture.join("local");
     let remote = fixture.join("remote space");
     eprintln!(
@@ -4047,7 +4052,7 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     session.wait_for(start, b"SFTP: SSH alias")?;
     session
         .terminal
-        .write_all(format!("vimdir-e2e '{}'\r", remote.display()).as_bytes())?;
+        .write_all(format!("{host} '{}'\r", remote.display()).as_bytes())?;
     session.wait_for(start, b"keep-remote.txt")?;
     // Mark a remote file first. Local focus/marks must still choose uploads.
     let start = session.output.len();
@@ -4322,7 +4327,7 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     session.terminal.write_all(b"/browse\r\r")?;
     session.wait_for(
         start,
-        format!("Path vimdir-e2e:{}", browse.display()).as_bytes(),
+        format!("Path {host}:{}", browse.display()).as_bytes(),
     )?;
     ensure!(
         !session.screen.screen().contents().contains(".secret.txt"),
@@ -4338,25 +4343,25 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     session.terminal.write_all(b"\t/child\r\r")?;
     session.wait_for(
         start,
-        format!("Path vimdir-e2e:{}", browse.join("child").display()).as_bytes(),
+        format!("Path {host}:{}", browse.join("child").display()).as_bytes(),
     )?;
     let start = session.output.len();
     session.terminal.write_all(b"\x7f")?;
     session.wait_for(
         start,
-        format!("Path vimdir-e2e:{}  ", browse.display()).as_bytes(),
+        format!("Path {host}:{}  ", browse.display()).as_bytes(),
     )?;
     let start = session.output.len();
     session.terminal.write_all(b"H")?;
     session.wait_for(
         start,
-        format!("Path vimdir-e2e:{}", browse.join("child").display()).as_bytes(),
+        format!("Path {host}:{}", browse.join("child").display()).as_bytes(),
     )?;
     let start = session.output.len();
     session.terminal.write_all(b"L")?;
     session.wait_for(
         start,
-        format!("Path vimdir-e2e:{}  ", browse.display()).as_bytes(),
+        format!("Path {host}:{}  ", browse.display()).as_bytes(),
     )?;
     let start = session.output.len();
     session.terminal.write_all(b"/many\r\r")?;
@@ -4384,7 +4389,7 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     let start = session.output.len();
     session
         .terminal
-        .write_all(format!("svimdir-e2e '{}'\r", remote.display()).as_bytes())?;
+        .write_all(format!("s{host} '{}'\r", remote.display()).as_bytes())?;
     session.wait_for(start, b"keep-remote.txt")?;
     session.finish()?; // Exit from remote focus still hands the local cwd to Bash.
     eprintln!("Reading shell cwd {}", marker.display());

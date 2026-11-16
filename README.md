@@ -594,7 +594,24 @@ cargo test --locked
 cargo build --locked
 ```
 
-The real-protocol SFTP tests are opt-in and run through a disposable localhost
+An opt-in runner can use your existing passwordless **`ssh localhost`**:
+
+```sh
+source ~/usr/activate_python.sh
+python tests/sftp_localhost.py
+```
+
+It verifies that localhost reaches the same user and shared `/tmp` filesystem,
+then runs the real terminal SFTP/rsync checks in a disposable
+`/tmp/vimdir-sftp-localhost-*` directory. Your existing OpenSSH configuration and
+keys provide authentication; the test does not inspect private keys, update
+known-host files, or start/stop SSH services. Localhost must already be trusted,
+with `rsync` available remotely. Local prerequisites are Cargo, Bash, OpenSSH,
+rsync, Python, and `logzero`. This runner needs no PM2. Fixtures are removed even
+when a check fails, and an outer sentinel verifies that synchronization leaves
+unrelated test data unchanged.
+
+Alternatively, the real-protocol SFTP tests can run through a disposable localhost
 SSH server managed in the `vimdir-sftp-e2e` PM2 namespace:
 
 ```sh

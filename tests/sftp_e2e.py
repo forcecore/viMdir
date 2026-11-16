@@ -143,6 +143,7 @@ LogLevel VERBOSE
             await command(
                 "env",
                 f"VIMDIR_SFTP_FIXTURE={fixture}",
+                "VIMDIR_SFTP_TEST_HOST=vimdir-e2e",
                 "cargo",
                 "test",
                 "--locked",
