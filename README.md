@@ -32,6 +32,14 @@ it as a child script cannot change the invoking shell's directory.
 The executable also works directly as `vimdir [DIRECTORY]`, but only the shell
 function can change the parent shell's directory. `vimdir --help` lists CLI options.
 
+Navigation preserves logical paths, like Bash/Zsh `cd -L`. Entering
+`~/systemctl` when it links to `~/.config/systemd/user` keeps `~/systemctl` as
+the browsed path; Backspace, the `..` entry, and `:cd ..` return to `~`.
+History, F9 destinations, shell commands, and the shell directory handoff retain
+that path too. Starting vimdir inside a symlink directory uses the shell's `PWD`
+when it resolves to the actual working directory. Canonical paths are still
+used for copy/move safety checks.
+
 If upgrading from the old `mdir` name, update your shell startup file to source
 `shell/vimdir.sh`, and replace `MDIR_BIN` with `VIMDIR_BIN` if you use that override.
 Start a new shell or run `unset -f mdir` to remove the old shell function.
@@ -146,8 +154,9 @@ becomes your shell directory when you exit through the shell function.
 - F2 or F5 rereads the selected branch (discarding its expanded descendants).
 
 Branches load on demand, with dot-directories included. Directory symlinks are
-excluded to prevent loops. The tree is rebuilt around the current directory on
-each opening; it does not scan the entire disk or maintain an on-disk index.
+excluded to prevent loops. When opened from a symlink path, MCD shows the physical
+branch; cancelling it preserves the browser's logical path. The tree is rebuilt
+around the current directory on each opening; it does not scan the entire disk or maintain an on-disk index.
 A limit of 5,000 visible directories produces an explicit error if reached.
 Unreadable or vanished branches show an error inside MCD and keep the tree open.
 
@@ -306,6 +315,13 @@ F9 chooser tests cover copy/move, marked files, hidden directories, history,
 selection/cancellation buttons, editing the chosen path, and blocked file actions.
 A test-only terminal parser checks rendered screen text across incremental redraws;
 it does not add a runtime dependency to the installed binary.
+
+Symlink-navigation tests use distinct logical and physical parents and check
+Backspace, `..`, colon commands, nested paths, history, shell commands, direct
+exit, startup `PWD`, failed navigation, and MCD cancellation under Bash, Zsh,
+and `/bin/sh`. They assert both logical and physical shell cwd, with an ordinary
+directory as a negative control. F9 tests also verify that copying through a
+logical destination reaches the actual target and preserves the source.
 
 Cross-filesystem move tests use actual distinct filesystems and fail if the check
 would be vacuous. Sources default to the system temporary directory and targets

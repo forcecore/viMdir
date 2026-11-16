@@ -78,9 +78,17 @@ impl Session {
                 r#". "$1"
 export VIMDIR_BIN="$2"
 export OLDPWD="$3/home"
-vimdir "$3"
+if [ "${VIMDIR_TEST_START_IN_SHELL-}" = yes ]; then
+    builtin cd -- "$3" || exit
+    vimdir
+else
+    vimdir "$3"
+fi
 vimdir_result=$?
 command pwd -P > "$4"
+if [ -n "${VIMDIR_TEST_LOGICAL_MARKER-}" ]; then
+    command pwd -L > "$VIMDIR_TEST_LOGICAL_MARKER"
+fi
 exit "$vimdir_result""#,
             )
             .arg("vimdir-regression")
@@ -175,6 +183,21 @@ exit "$vimdir_result""#,
         let start = self.output.len();
         self.terminal.write_all(b"\r")?;
         self.wait_for(start, b"F12Menu")?;
+        // The footer is drawn while an asynchronous navigation is still pending.
+        // Wait for completion before Esc, which intentionally cancels pending reads.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.pump()?;
+            let screen = self.screen.screen().contents();
+            if !screen.contains("reading directory") && !screen.contains("reading dir ") {
+                break;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Directory read did not finish after shell command"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
         // Close an expected error dialog, or clear search/selection after success.
         self.terminal.write_all(b"\x1b")?;
         thread::sleep(Duration::from_millis(100));
@@ -1968,5 +1991,279 @@ fn capped_browser_and_f9_search_beyond_the_display_limit() -> Result<()> {
     })();
     eprintln!("Removing {}", root.display());
     fs::remove_dir_all(&root)?;
+    result
+}
+
+#[test]
+fn symlink_navigation_keeps_the_browsed_parent() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let fixture = std::env::temp_dir().join(format!(
+        "vd-link-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing symlink navigation fixtures {}", fixture.display());
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let browser = fixture.join("browser");
+        let target = fixture.join("physical/deep");
+        let alias = browser.join("shortcut");
+        fs::create_dir_all(browser.join("plain"))?;
+        fs::create_dir_all(target.join("child"))?;
+        symlink(&target, &alias)?;
+        ensure!(
+            target.parent() != Some(browser.as_path()),
+            "Symlink fixture needs different logical and physical parents"
+        );
+        let marker = fixture.join("cwd");
+        let logical_marker = fixture.join("logical-cwd");
+        let search_path = std::env::var_os("PATH").context("PATH missing")?;
+        for shell in ["/bin/bash", "/bin/zsh", "/bin/sh"] {
+            for case in [
+                "backspace",
+                "parent entry",
+                "colon parent",
+                "nested parent",
+                "history",
+                "shell noop",
+                "shell parent",
+                "shell entry",
+                "direct exit",
+                "failed navigation",
+                "MCD cancel",
+                "typed logical parent",
+                "ordinary directory",
+                "startup PWD",
+            ] {
+                let startup = case == "startup PWD";
+                let environment = [
+                    ("VIMDIR_TEST_LOGICAL_MARKER", logical_marker.as_os_str()),
+                    (
+                        "VIMDIR_TEST_START_IN_SHELL",
+                        std::ffi::OsStr::new(if startup { "yes" } else { "no" }),
+                    ),
+                ];
+                let mut session = Session::launch_with_env(
+                    shell,
+                    if startup { &alias } else { &browser },
+                    &marker,
+                    &search_path,
+                    &environment,
+                )?;
+                if startup {
+                    session.wait_for(0, format!("Path {}", alias.display()).as_bytes())?;
+                } else if case == "ordinary directory" {
+                    let start = session.output.len();
+                    session.terminal.write_all(b":cd plain\r")?;
+                    session.wait_for(
+                        start,
+                        format!("Directory: {}", browser.join("plain").display()).as_bytes(),
+                    )?;
+                } else if case != "shell entry" && case != "typed logical parent" {
+                    session.terminal.write_all(b"/shortcut\r")?;
+                    let start = session.output.len();
+                    session.terminal.write_all(b"\r")?;
+                    session
+                        .wait_for(start, format!("Directory: {}", alias.display()).as_bytes())?;
+                }
+                let expected_logical = match case {
+                    "parent entry" => {
+                        let start = session.output.len();
+                        session.terminal.write_all(b"gg\r")?;
+                        session.wait_for(
+                            start,
+                            format!("Directory: {}", browser.display()).as_bytes(),
+                        )?;
+                        &browser
+                    }
+                    "colon parent" | "typed logical parent" => {
+                        let start = session.output.len();
+                        session.terminal.write_all(if case == "colon parent" {
+                            b":cd ..\r"
+                        } else {
+                            b":cd shortcut/..\r"
+                        })?;
+                        session.wait_for(
+                            start,
+                            format!("Directory: {}", browser.display()).as_bytes(),
+                        )?;
+                        &browser
+                    }
+                    "direct exit" | "startup PWD" => &alias,
+                    "history" => {
+                        let start = session.output.len();
+                        session.terminal.write_all(b"H")?;
+                        session.wait_for(
+                            start,
+                            format!("Directory: {}", browser.display()).as_bytes(),
+                        )?;
+                        let start = session.output.len();
+                        session.terminal.write_all(b"L")?;
+                        session.wait_for(
+                            start,
+                            format!("Directory: {}", alias.display()).as_bytes(),
+                        )?;
+                        &alias
+                    }
+                    "shell parent" => {
+                        session.shell_command("cd ..")?;
+                        &browser
+                    }
+                    _ => {
+                        match case {
+                            "nested parent" => {
+                                let start = session.output.len();
+                                session.terminal.write_all(b":cd child\r")?;
+                                session.wait_for(
+                                    start,
+                                    format!("Directory: {}", alias.join("child").display())
+                                        .as_bytes(),
+                                )?;
+                                let start = session.output.len();
+                                session.terminal.write_all(b"\x7f")?;
+                                session.wait_for(
+                                    start,
+                                    format!("Directory: {}", alias.display()).as_bytes(),
+                                )?;
+                            }
+                            "shell noop" => session.shell_command(":")?,
+                            "shell entry" => session.shell_command("cd shortcut")?,
+                            "failed navigation" => {
+                                let start = session.output.len();
+                                session.terminal.write_all(b":cd missing\r")?;
+                                session.wait_for(start, b"[VIMDIR-6]")?;
+                            }
+                            "MCD cancel" => {
+                                let start = session.output.len();
+                                session.terminal.write_all(b"\x1b[21~")?;
+                                session.wait_for(start, b"[TREE]")?;
+                                let start = session.output.len();
+                                session.terminal.write_all(b"\x1b")?;
+                                session.wait_for(start, b"[NORMAL]")?;
+                            }
+                            _ => {}
+                        }
+                        let start = session.output.len();
+                        session.terminal.write_all(b"\x7f")?;
+                        session.wait_for(
+                            start,
+                            format!("Directory: {}", browser.display()).as_bytes(),
+                        )?;
+                        &browser
+                    }
+                };
+                session.finish()?;
+                eprintln!(
+                    "Reading {} and {} for {shell} {case}",
+                    marker.display(),
+                    logical_marker.display()
+                );
+                let expected_physical = if expected_logical == &alias {
+                    &target
+                } else {
+                    &browser
+                };
+                ensure!(
+                    fs::read(&marker)? == format!("{}\n", expected_physical.display()).as_bytes(),
+                    "Wrong physical cwd for {shell} {case}"
+                );
+                ensure!(
+                    fs::read(&logical_marker)?
+                        == format!("{}\n", expected_logical.display()).as_bytes(),
+                    "Wrong logical cwd for {shell} {case}"
+                );
+            }
+        }
+        Ok(())
+    })();
+    eprintln!("Removing symlink navigation fixtures {}", fixture.display());
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
+fn symlink_destination_browser_keeps_logical_navigation_and_typed_path() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let fixture = std::env::temp_dir().join(format!(
+        "vd-link-f9-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing F9 symlink fixtures {}", fixture.display());
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let browser = fixture.join("browser");
+        let target = fixture.join("physical/deep");
+        let alias = browser.join("shortcut");
+        fs::create_dir(&browser)?;
+        fs::create_dir_all(&target)?;
+        symlink(&target, &alias)?;
+        fs::write(browser.join("source.txt"), b"source payload")?;
+        let marker = fixture.join("cwd");
+        let mut session = Session::launch("/bin/bash", &browser, &marker)?;
+        session.terminal.write_all(b"/source\rc")?;
+        session.wait_for(0, b"[INPUT]")?;
+        session.terminal.write_all(b"\x15")?;
+        session
+            .terminal
+            .write_all(alias.join("not-created").as_os_str().as_encoded_bytes())?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[20~")?;
+        session.wait_for(start, b"[DESTINATION]")?;
+        ensure!(
+            session
+                .screen
+                .screen()
+                .contents()
+                .contains(&format!("Path {}", alias.display())),
+            "F9 resolved the typed symlink path"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x7f")?;
+        session.wait_for(
+            start,
+            format!("Directory: {}", browser.display()).as_bytes(),
+        )?;
+        session.terminal.write_all(b"/shortcut\r")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, format!("Directory: {}", alias.display()).as_bytes())?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[20~")?;
+        session.wait_for(start, b"[INPUT]")?;
+        ensure!(
+            session
+                .screen
+                .screen()
+                .contents()
+                .contains(&format!("{}/", alias.display())),
+            "F9 did not return the logical destination path"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, b"Done")?;
+        session.finish()?;
+        eprintln!(
+            "Reading source, target and cwd: {} {} {}",
+            browser.join("source.txt").display(),
+            target.join("source.txt").display(),
+            marker.display()
+        );
+        ensure!(
+            fs::read(target.join("source.txt"))? == b"source payload",
+            "Copy through symlink destination failed"
+        );
+        ensure!(
+            fs::read(browser.join("source.txt"))? == b"source payload",
+            "Copy changed source"
+        );
+        ensure!(
+            fs::read(&marker)? == format!("{}\n", browser.display()).as_bytes(),
+            "F9 changed source cwd"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing F9 symlink fixtures {}", fixture.display());
+    fs::remove_dir_all(&fixture)?;
     result
 }
