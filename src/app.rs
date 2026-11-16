@@ -3,6 +3,7 @@ use crate::{
     config::Config,
     files::{self, Entry, Sort},
     listing::{Reader, Request},
+    remote::{Direction, Job as RemoteJob, Progress, Remote, SyncDialog, Task, Transfer},
     tree::{Command as TreeCommand, Tree},
     ui,
 };
@@ -25,8 +26,12 @@ use std::{
 
 type Screen = Terminal<CrosstermBackend<io::Stdout>>;
 
+#[path = "remote_actions.rs"]
+mod remote_actions;
+
 #[derive(Clone, Copy)]
 pub enum Action {
+    Connect,
     Copy,
     Move,
     Rename,
@@ -112,6 +117,8 @@ enum MoveAuthorization {
 }
 
 pub enum Modal {
+    Transfer(Transfer),
+    Sync(SyncDialog),
     Compress(Compression),
     Extract {
         targets: Vec<PathBuf>,
@@ -170,6 +177,10 @@ struct Loading {
 }
 
 pub struct App {
+    pub remote: Option<Arc<crate::remote::Remote>>,
+    pub peer: Option<Box<App>>,
+    pub job: Option<RemoteJob>,
+    previous_columns: usize,
     pub cwd: PathBuf,
     pub entries: Vec<Entry>,
     pub cursor: usize,
@@ -200,6 +211,10 @@ pub struct App {
 impl App {
     fn new(cwd: PathBuf, log_path: PathBuf, config: Arc<Config>) -> Self {
         Self {
+            remote: None,
+            peer: None,
+            job: None,
+            previous_columns: 2,
             cwd,
             entries: Vec::new(),
             cursor: 0,
@@ -231,6 +246,7 @@ impl App {
     fn load(&mut self, path: PathBuf, kind: LoadKind, query: String) -> Result<()> {
         self.visual = None;
         self.reader.start(Request {
+            remote: self.remote.clone(),
             path: path.clone(),
             hidden: self.hidden,
             sort: self.sort,
@@ -266,6 +282,14 @@ impl App {
     }
 
     pub fn status_line(&self) -> String {
+        if let Some(job) = &self.job {
+            return format!(
+                "{} · {} bytes · {} · Esc cancels",
+                job.description,
+                job.bytes.load(std::sync::atomic::Ordering::Relaxed),
+                self.status,
+            );
+        }
         if let Some(load) = &self.loading {
             let elapsed = load.started.elapsed();
             let spinner = ['-', '\\', '|', '/'][(elapsed.as_millis() / 100 % 4) as usize];
@@ -291,6 +315,38 @@ impl App {
     }
 
     pub fn poll_listing(&mut self) -> Result<()> {
+        if let Some(peer) = &mut self.peer {
+            peer.poll_listing()?;
+        }
+        let mut completion = None;
+        if let Some(job) = &mut self.job {
+            while let Ok(progress) = job.events.try_recv() {
+                match progress {
+                    Progress::Item(path) => self.status = path.display().to_string(),
+                    Progress::Done(result) => {
+                        completion = Some(result);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(result) = completion {
+            self.job = None;
+            self.refresh()?;
+            if let Some(peer) = &mut self.peer {
+                peer.refresh()?;
+            }
+            match result {
+                Ok(()) => self.status = "Remote operation complete".into(),
+                Err(error) => {
+                    files::trace(
+                        &format!("[VIMDIR-10] Remote operation failed: {error:#}"),
+                        &self.cwd,
+                    )?;
+                    self.view("Remote operation failed".into(), format!("[VIMDIR-10] {error:#}\n\nPartial work may remain; sources are preserved on copy failures.\n\nLog: {}\n\nEsc to return", self.log_path.display()));
+                }
+            }
+        }
         if !self.busy() && !matches!(self.modal, Some(Modal::Search { .. })) {
             self.search_snapshot = None;
         }
@@ -390,6 +446,7 @@ impl App {
         self.visual = None;
         self.pending = self.targets();
         let (title, text) = match action {
+            Action::Connect => ("SFTP: SSH alias [remote directory]", String::new()),
             Action::Copy => (
                 "Copy to directory (or new filename for one entry)",
                 self.cwd.display().to_string() + "/",
@@ -422,6 +479,7 @@ impl App {
             Action::Deselect => ("Deselect wildcard (* and ?)", "*".into()),
         };
         let hint = match action {
+            Action::Connect => "Uses OpenSSH config, keys and agent; e.g. storage /data".into(),
             Action::Shell => format!(
                 "$@ files · $1 first file · no quotes needed · {} {}",
                 self.pending.len(),
@@ -431,6 +489,9 @@ impl App {
                     "paths"
                 }
             ),
+            Action::Move if self.remote.is_some() => {
+                "Move within this server; existing destinations are refused".into()
+            }
             Action::Copy | Action::Move => "F9: browser  F10: tree".into(),
             _ => String::new(),
         };
@@ -445,6 +506,9 @@ impl App {
 
     fn path(&self, text: &str) -> Result<PathBuf> {
         let home = || {
+            if let Some(remote) = &self.remote {
+                return Ok(remote.home.clone());
+            }
             std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .context("HOME is not set")
@@ -465,6 +529,7 @@ impl App {
             bail!("Input cannot be empty");
         }
         match action {
+            Action::Connect => return self.connect_remote(terminal, &text),
             Action::Goto => {
                 let path = self.path(&text)?;
                 return self.navigate(path);
@@ -475,6 +540,9 @@ impl App {
             Action::Command => return self.command(&text),
             Action::Mkdir => {
                 let path = self.path(&text)?;
+                if self.remote.is_some() {
+                    return self.start_remote_job("Creating directory", Task::Mkdir(path));
+                }
                 files::trace("WRITE mkdir", &path)?;
                 fs::create_dir(&path)?;
             }
@@ -495,6 +563,17 @@ impl App {
                     bail!("No entries selected");
                 }
                 let destination = self.path(&text)?;
+                if self.remote.is_some() {
+                    let task = if matches!(action, Action::Rename) {
+                        Task::Rename(vec![(self.pending[0].clone(), destination)])
+                    } else {
+                        Task::Move {
+                            paths: self.pending.clone(),
+                            destination,
+                        }
+                    };
+                    return self.start_remote_job("Moving remote entries", task);
+                }
                 let into_dir = !matches!(action, Action::Rename) && destination.is_dir();
                 if self.pending.len() > 1 && !into_dir {
                     bail!("Multiple entries require an existing destination directory");
@@ -604,6 +683,9 @@ impl App {
     }
 
     fn confirm_delete(&mut self, action: DeleteAction) -> Result<()> {
+        if self.remote.is_some() && matches!(action, DeleteAction::Trash) {
+            bail!("Remote trash is unavailable; use D for confirmed permanent deletion");
+        }
         self.visual = None;
         let targets = self.targets();
         if targets.is_empty() {
@@ -618,6 +700,12 @@ impl App {
     }
 
     fn delete(&mut self, targets: Vec<PathBuf>, action: DeleteAction) -> Result<()> {
+        if self.remote.is_some() {
+            if matches!(action, DeleteAction::Trash) {
+                bail!("Remote trash is unavailable; use D for confirmed permanent deletion");
+            }
+            return self.start_remote_job("Deleting remote entries", Task::Delete(targets));
+        }
         for path in &targets {
             let result = match action {
                 DeleteAction::Trash => files::trash(path),
@@ -657,6 +745,9 @@ impl App {
     }
 
     fn viewer(&mut self, terminal: &mut Screen) -> Result<()> {
+        if self.remote.is_some() {
+            bail!("Remote viewers are not implemented; copy the file locally to view it");
+        }
         let Some(entry) = self.entries.get(self.cursor) else {
             return Ok(());
         };
@@ -970,6 +1061,7 @@ eval "$vimdir_shell_command""#;
 
     pub fn menu_action(&mut self, index: usize, terminal: &mut Screen) -> Result<()> {
         match index {
+            0 if self.peer.is_some() => self.confirm_transfer()?,
             0 => self.input(Action::Copy),
             1 => self.input(Action::Move),
             2 => self.input(Action::Rename),
@@ -987,6 +1079,9 @@ eval "$vimdir_shell_command""#;
     }
 
     fn open_tree(&mut self) -> Result<()> {
+        if self.remote.is_some() {
+            bail!("MCD is available on the local side only");
+        }
         self.visual = None;
         self.modal = Some(Modal::Tree {
             tree: Tree::open(&self.cwd)?,
@@ -1068,6 +1163,8 @@ eval "$vimdir_shell_command""#;
 
     pub fn mode_label(&self) -> &'static str {
         match &self.modal {
+            Some(Modal::Transfer(_)) => "COPY CONFIRM",
+            Some(Modal::Sync(_)) => "RSYNC",
             Some(Modal::DirectoryPicker(picker))
                 if matches!(picker.browser.modal, Some(Modal::Search { .. })) =>
             {
@@ -1119,6 +1216,9 @@ eval "$vimdir_shell_command""#;
                     bail!(":mkdir requires a directory name");
                 }
                 let path = self.path(argument)?;
+                if self.remote.is_some() {
+                    return self.start_remote_job("Creating remote directory", Task::Mkdir(path));
+                }
                 files::trace("WRITE mkdir", &path)?;
                 fs::create_dir(&path)?;
                 self.refresh()?;
@@ -1176,6 +1276,43 @@ eval "$vimdir_shell_command""#;
         if key.code == K::Char('z') && key.modifiers.contains(M::CONTROL) {
             return self.suspend(terminal);
         }
+        if let Some(job) = &self.job {
+            if key.code == K::Esc {
+                job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.status = "Cancelling remote operation".into();
+            }
+            return Ok(());
+        }
+        if self.peer.is_some() && self.modal.is_none() {
+            if key.code == K::Tab {
+                let mut peer = self.peer.take().unwrap();
+                std::mem::swap(self, &mut peer);
+                self.peer = Some(peer);
+                return Ok(());
+            }
+            if key.code == K::Char('s') && !key.modifiers.intersects(M::CONTROL | M::ALT) {
+                return self.disconnect_remote();
+            }
+            if !self.busy()
+                && matches!(key.code, K::Char('c') | K::Insert)
+                && !key.modifiers.contains(M::CONTROL)
+            {
+                return self.confirm_transfer();
+            }
+            if !self.busy()
+                && key.code == K::Char('R')
+                && !key.modifiers.intersects(M::CONTROL | M::ALT)
+            {
+                return self.confirm_sync();
+            }
+        }
+        if self.remote.is_some()
+            && self.modal.is_none()
+            && matches!(key.code, K::Char('!' | 'C' | 'x') | K::F(4) | K::F(12))
+        {
+            self.status = "This action is available on the local side only".into();
+            return Ok(());
+        }
         // Search editing can supersede its own read. Other pending listings expose
         // no actionable entries; Esc cancels without changing cwd or history.
         if self.busy()
@@ -1204,6 +1341,95 @@ eval "$vimdir_shell_command""#;
         }
         if let Some(modal) = self.modal.take() {
             match modal {
+                Modal::Transfer(mut transfer) => {
+                    match key.code {
+                        K::Esc => {
+                            self.status = "Copy cancelled".into();
+                            return Ok(());
+                        }
+                        K::Enter if transfer.confirm => {
+                            return self.start_remote_job("Copying", Task::Copy(transfer));
+                        }
+                        K::Enter => {
+                            self.status = "Copy cancelled".into();
+                            return Ok(());
+                        }
+                        K::Char('y' | 'Y') => transfer.confirm = true,
+                        K::Char('n' | 'N') => transfer.confirm = false,
+                        K::Tab | K::Left | K::Right | K::BackTab => {
+                            transfer.confirm = !transfer.confirm
+                        }
+                        _ => {}
+                    }
+                    self.modal = Some(Modal::Transfer(transfer));
+                }
+                Modal::Sync(mut dialog) => {
+                    match key.code {
+                        K::Esc => return Ok(()),
+                        K::Up | K::BackTab => dialog.cursor = (dialog.cursor + 7) % 8,
+                        K::Down | K::Tab => dialog.cursor = (dialog.cursor + 1) % 8,
+                        K::Left | K::Right | K::Char(' ') | K::Enter if dialog.cursor < 5 => {
+                            match dialog.cursor {
+                                0 => {
+                                    dialog.direction = if dialog.direction == Direction::Upload {
+                                        Direction::Download
+                                    } else {
+                                        Direction::Upload
+                                    }
+                                }
+                                1 => dialog.archive = !dialog.archive,
+                                2 => dialog.update = !dialog.update,
+                                3 => dialog.compress = !dialog.compress,
+                                4 => dialog.delete = !dialog.delete,
+                                _ => unreachable!(),
+                            }
+                        }
+                        K::Enter if dialog.cursor == 7 => return Ok(()),
+                        K::Enter => {
+                            let preview = dialog.cursor == 5;
+                            let remote = self.connection()?;
+                            let mut command = remote.rsync(&dialog, preview)?;
+                            files::trace(
+                                &format!(
+                                    "{} rsync {}",
+                                    if preview { "PREVIEW" } else { "WRITE" },
+                                    remote.host
+                                ),
+                                &dialog.remote,
+                            )?;
+                            files::trace("READ/WRITE rsync local directory", &dialog.local)?;
+                            let status = self
+                                .run_external(
+                                    terminal,
+                                    &mut command,
+                                    if preview {
+                                        ReturnToBrowser::AfterEnter
+                                    } else {
+                                        ReturnToBrowser::Immediately { intro: None }
+                                    },
+                                )
+                                .context("Could not run rsync; install it locally and remotely")?;
+                            if let Some(peer) = &mut self.peer {
+                                peer.refresh()?;
+                            }
+                            if !status.success() {
+                                bail!("rsync exited with {status}; partial changes may remain");
+                            }
+                            if preview {
+                                self.modal = Some(Modal::Sync(dialog));
+                            }
+                            self.status = if preview {
+                                "Rsync preview complete"
+                            } else {
+                                "Rsync complete"
+                            }
+                            .into();
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                    self.modal = Some(Modal::Sync(dialog));
+                }
                 Modal::Compress(mut dialog) => {
                     match key.code {
                         K::Esc => {
@@ -1489,10 +1715,16 @@ eval "$vimdir_shell_command""#;
                     match key.code {
                         K::Esc => return Ok(()),
                         K::Enter => return self.submit(input, terminal),
-                        K::F(9) if matches!(input.action, Action::Copy | Action::Move) => {
+                        K::F(9)
+                            if self.remote.is_none()
+                                && matches!(input.action, Action::Copy | Action::Move) =>
+                        {
                             return self.open_destination_browser(input);
                         }
-                        K::F(10) if matches!(input.action, Action::Copy | Action::Move) => {
+                        K::F(10)
+                            if self.remote.is_none()
+                                && matches!(input.action, Action::Copy | Action::Move) =>
+                        {
                             return self.open_destination_tree(input);
                         }
                         K::Backspace => {
@@ -1590,7 +1822,9 @@ eval "$vimdir_shell_command""#;
                     self.refresh()?;
                 }
                 K::Char('u' | 'U') => self.toggle_all(),
-                K::Char(c @ '1'..='6') => self.columns = c.to_digit(10).unwrap() as usize,
+                K::Char(c @ ('1' | '2' | '6')) if self.peer.is_none() => {
+                    self.columns = c.to_digit(10).unwrap() as usize
+                }
                 _ => {}
             }
             return Ok(());
@@ -1623,6 +1857,7 @@ eval "$vimdir_shell_command""#;
         }
         let last = self.entries.len().saturating_sub(1);
         match key.code {
+            K::Char('s') => self.input(Action::Connect),
             K::Up | K::Char('k') => self.cursor = self.cursor.saturating_sub(1),
             K::Down | K::Char('j') => self.cursor = (self.cursor + 1).min(last),
             K::Left | K::Char('h') => self.cursor = self.cursor.saturating_sub(self.rows),
@@ -1713,7 +1948,19 @@ eval "$vimdir_shell_command""#;
             K::F(7) => self.input(Action::Mkdir),
             K::F(9) => {
                 if let Some(entry) = self.entries.get(self.cursor) {
-                    self.view("File information".into(), files::detail(entry)?);
+                    let details = if let Some(remote) = &self.remote {
+                        format!(
+                            "{}:{}\n\nSize: {} bytes\nDirectory: {}\nSymlink: {}",
+                            remote.host,
+                            entry.path.display(),
+                            entry.size_bytes,
+                            entry.directory,
+                            entry.link
+                        )
+                    } else {
+                        files::detail(entry)?
+                    };
+                    self.view("File information".into(), details);
                 }
             }
             K::F(10) => self.open_tree()?,
@@ -2032,7 +2279,7 @@ pub fn run() -> Result<()> {
             .create(true)
             .open(&path)?;
         use std::os::unix::ffi::OsStrExt;
-        file.write_all(app.cwd.as_os_str().as_bytes())?;
+        file.write_all(app.local_cwd().as_os_str().as_bytes())?;
         file.write_all(b"\0")?;
     }
     eprintln!("vimdir log: {}", log_path.display());

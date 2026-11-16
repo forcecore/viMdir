@@ -1,0 +1,147 @@
+//! Two-pane orchestration; each App keeps its own ordinary browser state.
+use super::*;
+
+impl App {
+    pub fn connection(&self) -> Result<Arc<Remote>> {
+        self.remote
+            .clone()
+            .or_else(|| self.peer.as_ref().and_then(|peer| peer.remote.clone()))
+            .context("No SFTP connection")
+    }
+
+    pub fn endpoint_label(&self) -> String {
+        self.remote
+            .as_ref()
+            .map(|remote| remote.host.clone())
+            .unwrap_or_else(|| "Local".into())
+    }
+
+    pub fn local_cwd(&self) -> &Path {
+        if self.remote.is_some() {
+            &self
+                .peer
+                .as_ref()
+                .expect("Remote browser always has a local peer")
+                .cwd
+        } else {
+            &self.cwd
+        }
+    }
+
+    pub(super) fn connect_remote(&mut self, terminal: &mut Screen, text: &str) -> Result<()> {
+        let words = shlex::split(text).context("Unclosed quote in SSH alias/directory")?;
+        if words.is_empty() || words.len() > 2 {
+            bail!("Enter SSH-alias [remote-directory]");
+        }
+        disable_raw_mode()?;
+        terminal.show_cursor()?;
+        execute!(io::stdout(), LeaveAlternateScreen)?;
+        eprintln!("Connecting to {} with OpenSSH...", words[0]);
+        let result = Remote::connect(&words[0]);
+        enable_raw_mode()?;
+        execute!(io::stdout(), EnterAlternateScreen)?;
+        terminal.clear()?;
+        let remote = result?;
+        let path = words
+            .get(1)
+            .map(|path| remote.home.join(path))
+            .unwrap_or_else(|| remote.home.clone());
+        let mut browser = App::new(
+            remote.home.clone(),
+            self.log_path.clone(),
+            self.config.clone(),
+        );
+        browser.remote = Some(remote);
+        browser.reader = Reader::remote();
+        browser.columns = 1;
+        browser.navigate(path)?;
+        self.previous_columns = self.columns;
+        self.columns = 1;
+        self.peer = Some(Box::new(browser));
+        let mut peer = self.peer.take().unwrap();
+        std::mem::swap(self, &mut peer);
+        self.peer = Some(peer);
+        self.status =
+            "SFTP connected · Tab: switch pane · s: disconnect · c: copy · R: rsync".into();
+        Ok(())
+    }
+
+    pub(super) fn disconnect_remote(&mut self) -> Result<()> {
+        if self.remote.is_some() {
+            let local = self.peer.take().context("Local pane missing")?;
+            self.reader.cancel();
+            *self = *local;
+        } else if let Some(remote) = self.peer.take() {
+            remote.reader.cancel();
+        }
+        self.columns = self.previous_columns;
+        self.status = "SFTP disconnected".into();
+        Ok(())
+    }
+
+    pub(super) fn confirm_transfer(&mut self) -> Result<()> {
+        let peer = self.peer.as_ref().context("Destination pane missing")?;
+        if peer.busy() {
+            bail!("Wait for the destination directory to finish loading");
+        }
+        let paths = self.targets();
+        if paths.is_empty() {
+            bail!("Mark files/folders or highlight an entry to copy");
+        }
+        self.visual = None;
+        self.modal = Some(Modal::Transfer(Transfer {
+            paths,
+            destination: peer.cwd.clone(),
+            direction: if self.remote.is_some() {
+                Direction::Download
+            } else {
+                Direction::Upload
+            },
+            confirm: false,
+        }));
+        Ok(())
+    }
+
+    pub(super) fn confirm_sync(&mut self) -> Result<()> {
+        let peer = self.peer.as_ref().context("Remote pane missing")?;
+        if peer.busy() {
+            bail!("Wait for both directories to finish loading");
+        }
+        let source = self
+            .entries
+            .get(self.cursor)
+            .filter(|entry| entry.directory && !entry.parent)
+            .context("Highlight a directory in each pane to synchronize")?;
+        let target = peer
+            .entries
+            .get(peer.cursor)
+            .filter(|entry| entry.directory && !entry.parent)
+            .context("Highlight a directory in each pane to synchronize")?;
+        let (local, remote, direction) = if self.remote.is_some() {
+            (
+                target.path.clone(),
+                source.path.clone(),
+                Direction::Download,
+            )
+        } else {
+            (source.path.clone(), target.path.clone(), Direction::Upload)
+        };
+        self.modal = Some(Modal::Sync(SyncDialog {
+            local,
+            remote,
+            direction,
+            archive: true,
+            update: true,
+            compress: true,
+            delete: false,
+            cursor: 7,
+        }));
+        Ok(())
+    }
+
+    pub(super) fn start_remote_job(&mut self, description: &str, task: Task) -> Result<()> {
+        self.status = "Starting operation".into();
+        self.job = Some(self.connection()?.job(description.into(), task)?);
+        Ok(())
+    }
+}

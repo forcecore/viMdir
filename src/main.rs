@@ -3,6 +3,7 @@ mod compress;
 mod config;
 mod files;
 mod listing;
+mod remote;
 mod tree;
 mod ui;
 

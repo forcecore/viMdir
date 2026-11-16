@@ -1,5 +1,6 @@
 use crate::app::{App, DeleteAction, DirectoryPicker, Modal, PickerFocus, TreePurpose};
 use crate::compress::{Compression, FORMATS, Focus as CompressionFocus};
+use crate::remote::{Direction, SyncDialog, Transfer};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -161,7 +162,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         parts[0],
     );
     let path = format!(
-        " Path {}  {}",
+        " Path {}{}  {}",
+        app.remote
+            .as_ref()
+            .map(|remote| format!("{}:", remote.host))
+            .unwrap_or_default(),
         app.cwd.display(),
         if app.search.is_empty() {
             String::new()
@@ -173,7 +178,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Paragraph::new(path).style(base().fg(Color::Yellow)),
         parts[1],
     );
-    draw_entries(frame, parts[2], app);
+    if let Some(mut peer) = app.peer.take() {
+        let panes = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(parts[2]);
+        let labels = (format!("> {}", app.endpoint_label()), peer.endpoint_label());
+        if app.remote.is_some() {
+            draw_side(frame, panes[0], &mut peer, &labels.1);
+            draw_side(frame, panes[1], app, &labels.0);
+        } else {
+            draw_side(frame, panes[0], app, &labels.0);
+            draw_side(frame, panes[1], &mut peer, &labels.1);
+        }
+        app.peer = Some(peer);
+    } else {
+        draw_entries(frame, parts[2], app);
+    }
     let files = app.entries.iter().filter(|e| !e.directory).count();
     let dirs = app
         .entries
@@ -236,8 +255,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         })
         .collect();
     frame.render_widget(Paragraph::new(Line::from(spans)).style(bar()), parts[5]);
+    let remote_host = app
+        .remote
+        .as_ref()
+        .or_else(|| app.peer.as_ref().and_then(|peer| peer.remote.as_ref()))
+        .map(|remote| remote.host.clone())
+        .unwrap_or_default();
     if let Some(modal) = &mut app.modal {
         match modal {
+            Modal::Transfer(transfer) => draw_transfer(frame, area, transfer, &remote_host),
+            Modal::Sync(dialog) => draw_sync(frame, area, dialog, &remote_host),
             Modal::Compress(dialog) => draw_compression(frame, area, dialog),
             Modal::Extract { targets, confirm } => {
                 let height = (targets.len().min(8) as u16 + 8).min(area.height.saturating_sub(2));
@@ -1024,4 +1051,123 @@ fn draw_compression(frame: &mut Frame, area: Rect, dialog: &Compression) {
             .style(base().fg(Color::Yellow)),
         rows[8],
     );
+}
+
+fn draw_side(frame: &mut Frame, area: Rect, browser: &mut App, label: &str) {
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .split(area);
+    frame.render_widget(
+        Paragraph::new(format!("{label}: {}", browser.cwd.display()))
+            .style(base().fg(Color::Yellow)),
+        rows[0],
+    );
+    draw_entries(frame, rows[1], browser);
+    frame.render_widget(
+        Paragraph::new(format!(
+            "{} marked · {}",
+            browser.selected.len(),
+            browser.status_line()
+        ))
+        .style(base().fg(Color::Yellow)),
+        rows[2],
+    );
+}
+
+fn draw_transfer(frame: &mut Frame, area: Rect, transfer: &Transfer, host: &str) {
+    let popup = centered(
+        area,
+        area.width.saturating_sub(4).min(96),
+        10.min(area.height.saturating_sub(2)),
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .title(" Copy confirmation ")
+        .style(base());
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let direction = if transfer.direction == Direction::Upload {
+        "Local → Remote"
+    } else {
+        "Remote → Local"
+    };
+    let (source, destination) = if transfer.direction == Direction::Upload {
+        (
+            "Local",
+            format!("{host}:{}", transfer.destination.display()),
+        )
+    } else {
+        (host, format!("Local:{}", transfer.destination.display()))
+    };
+    let names = transfer
+        .paths
+        .iter()
+        .take(2)
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    frame.render_widget(Paragraph::new(format!("Copy {} entries? {direction}\nSource: {source}\n{names}\nDestination: {destination}\nExisting entries will be refused.\n\n{}   Y/N then Enter · Esc cancels", transfer.paths.len(), if transfer.confirm { "[ Yes ]   No" } else { "  Yes   [ No ]" })).wrap(ratatui::widgets::Wrap { trim: false }).style(base()), inner);
+}
+
+fn draw_sync(frame: &mut Frame, area: Rect, dialog: &SyncDialog, host: &str) {
+    let popup = centered(
+        area,
+        area.width.saturating_sub(4).min(100),
+        15.min(area.height.saturating_sub(2)),
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .title(" Rsync directory contents ")
+        .style(base());
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let direction = if dialog.direction == Direction::Upload {
+        "Local → Remote"
+    } else {
+        "Remote → Local"
+    };
+    let lines = [
+        format!("Local:  {}", dialog.local.display()),
+        format!("Remote: {host}:{}", dialog.remote.display()),
+        format!("Direction: {direction}"),
+        format!(
+            "[{}] -a  Archive: recurse; preserve links, times, permissions, owner/group",
+            if dialog.archive { "x" } else { " " }
+        ),
+        format!(
+            "[{}] -u  Skip destination files with newer timestamps",
+            if dialog.update { "x" } else { " " }
+        ),
+        format!(
+            "[{}] -z  Compress data during transfer",
+            if dialog.compress { "x" } else { " " }
+        ),
+        format!(
+            "[{}] --delete-delay  Permanently delete destination-only entries",
+            if dialog.delete { "x" } else { " " }
+        ),
+        "[ Preview: dry run ]".into(),
+        "[ Sync ]".into(),
+        "[ Cancel ]".into(),
+        "Updates existing files. Includes hidden files and all directory contents.".into(),
+        "↑↓/Tab: field  Space/←→: toggle  Enter: select  Esc: cancel".into(),
+    ];
+    for (index, line) in lines.iter().enumerate() {
+        let y = inner.y + index as u16;
+        if y >= inner.bottom() {
+            break;
+        }
+        let selected = index >= 2 && index == dialog.cursor + 2;
+        frame.render_widget(
+            Paragraph::new(line.as_str()).style(if selected { bar() } else { base() }),
+            Rect::new(inner.x, y, inner.width, 1),
+        );
+    }
 }

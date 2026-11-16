@@ -1,0 +1,616 @@
+//! OpenSSH owns authentication; this module owns SFTP protocol and transfer jobs.
+use crate::files::{self, ENTRY_LIMIT, Entry, Listing, Sort};
+use anyhow::{Context, Result, ensure};
+use futures_util::{StreamExt, future::BoxFuture};
+use openssh_sftp_client::{Sftp, SftpOptions};
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, symlink},
+    },
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    process::Child,
+    runtime::Runtime,
+};
+
+pub struct Remote {
+    pub host: String,
+    pub home: PathBuf,
+    control: PathBuf,
+    child: Child,
+    sftp: Sftp,
+    runtime: Runtime,
+}
+
+pub struct Transfer {
+    pub paths: Vec<PathBuf>,
+    pub destination: PathBuf,
+    pub direction: Direction,
+    pub confirm: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Direction {
+    Upload,
+    Download,
+}
+
+pub struct SyncDialog {
+    pub local: PathBuf,
+    pub remote: PathBuf,
+    pub direction: Direction,
+    pub archive: bool,
+    pub update: bool,
+    pub compress: bool,
+    pub delete: bool,
+    pub cursor: usize,
+}
+
+pub enum Task {
+    Copy(Transfer),
+    Rename(Vec<(PathBuf, PathBuf)>),
+    Move {
+        paths: Vec<PathBuf>,
+        destination: PathBuf,
+    },
+    Mkdir(PathBuf),
+    Delete(Vec<PathBuf>),
+}
+
+pub enum Progress {
+    Item(PathBuf),
+    Done(Result<()>),
+}
+
+pub struct Job {
+    pub bytes: Arc<AtomicU64>,
+    pub cancel: Arc<AtomicBool>,
+    pub events: Receiver<Progress>,
+    pub description: String,
+}
+
+struct Reporter {
+    sender: SyncSender<Progress>,
+    bytes: Arc<AtomicU64>,
+}
+
+impl Reporter {
+    fn item(&self, path: PathBuf) {
+        let _ = self.sender.try_send(Progress::Item(path)); // Progress may coalesce; completion is delivered reliably.
+    }
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill(); // Reap the owned SSH child when the Tokio runtime shuts down.
+        if let Some(dir) = self.control.parent() {
+            let _ = files::trace("REMOVE private SSH control folder", dir);
+            if let Err(error) = fs::remove_dir_all(dir) {
+                let _ = files::trace(
+                    &format!("[VIMDIR-9] SSH control cleanup failed: {error}"),
+                    dir,
+                );
+            }
+        }
+    }
+}
+
+impl Remote {
+    pub fn connect(host: &str) -> Result<Arc<Self>> {
+        ensure!(
+            !host.is_empty()
+                && !host.starts_with('-')
+                && !host.chars().any(char::is_whitespace)
+                && !host.contains('/')
+                && !host.contains('\0'),
+            "Enter an SSH host alias or user@host"
+        );
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        let dir = std::env::temp_dir().join(format!(
+            "vimdir-ssh-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        files::trace("WRITE private SSH control folder", &dir)?;
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let control = dir.join("socket");
+        let result = runtime.block_on(async {
+            let mut child = tokio::process::Command::new("ssh")
+                .args([
+                    "-T",
+                    "-o",
+                    "ControlMaster=auto",
+                    "-o",
+                    "ControlPersist=no",
+                    "-o",
+                    "ServerAliveInterval=10",
+                    "-o",
+                    "ServerAliveCountMax=3",
+                    "-S",
+                ])
+                .arg(&control)
+                .args(["-s", "--", host, "sftp"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .kill_on_drop(true)
+                .spawn()
+                .context("Could not start ssh; install OpenSSH")?;
+            let sftp = tokio::time::timeout(
+                Duration::from_secs(120),
+                Sftp::new(
+                    child.stdin.take().unwrap(),
+                    child.stdout.take().unwrap(),
+                    SftpOptions::default(),
+                ),
+            )
+            .await
+            .context("SSH connection/authentication timed out")??;
+            let home = sftp.fs().canonicalize(".").await?;
+            Ok::<_, anyhow::Error>((child, sftp, home))
+        });
+        let (child, sftp, home) = match result {
+            Ok(connected) => connected,
+            Err(error) => {
+                files::trace("REMOVE failed SSH control folder", &dir)?;
+                fs::remove_dir_all(&dir)?;
+                return Err(error)
+                    .context("[VIMDIR-9] SFTP connection failed; check OpenSSH's messages");
+            }
+        };
+        files::trace(&format!("CONNECTED SFTP {host}"), &home)?;
+        Ok(Arc::new(Self {
+            host: host.into(),
+            home,
+            control,
+            child,
+            sftp,
+            runtime,
+        }))
+    }
+
+    pub fn list(
+        &self,
+        path: &Path,
+        hidden: bool,
+        sort: Sort,
+        reverse: bool,
+        query: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Listing> {
+        self.runtime.block_on(async {
+            let path = files::logical_path(path)?;
+            files::trace(&format!("READ SFTP directory {}", self.host), &path)?;
+            let mut directory = Box::pin(self.sftp.fs().open_dir(&path).await?.read_dir());
+            let mut entries = Vec::new();
+            let pattern = query.to_lowercase();
+            let mut limited = false;
+            loop {
+                ensure!(!cancelled(), "Remote directory read cancelled");
+                let next = tokio::time::timeout(Duration::from_secs(30), directory.next())
+                    .await
+                    .context("Remote directory read timed out")?;
+                let Some(item) = next else {
+                    break;
+                };
+                let item = item?;
+                let filename = item.filename();
+                ensure!(
+                    filename.components().count() == 1 && !filename.is_absolute(),
+                    "Invalid SFTP directory entry"
+                );
+                let name = filename.to_string_lossy().into_owned();
+                if name == "."
+                    || name == ".."
+                    || (!hidden && name.starts_with('.'))
+                    || !name.to_lowercase().contains(&pattern)
+                {
+                    continue;
+                }
+                let meta = item.metadata();
+                let kind = meta.file_type().context("SFTP server omitted file type")?;
+                let entry_path = path.join(filename);
+                let link = kind.is_symlink();
+                let directory = if link {
+                    match self.sftp.fs().metadata(&entry_path).await {
+                        Ok(target) => target.file_type().is_some_and(|kind| kind.is_dir()),
+                        Err(openssh_sftp_client::Error::SftpError(
+                            openssh_sftp_client::error::SftpErrorKind::NoSuchFile,
+                            _,
+                        )) => false,
+                        Err(error) => return Err(error.into()),
+                    }
+                } else {
+                    kind.is_dir()
+                };
+                entries.push(Entry {
+                    path: entry_path,
+                    folded_name: name.to_lowercase(),
+                    name,
+                    directory,
+                    link,
+                    executable: meta.permissions().is_some_and(|p| {
+                        p.execute_by_owner() || p.execute_by_group() || p.execute_by_other()
+                    }),
+                    size_bytes: meta.len().unwrap_or(0),
+                    modified: meta
+                        .modified()
+                        .map(|t| t.as_system_time())
+                        .unwrap_or(UNIX_EPOCH),
+                    parent: false,
+                });
+                if entries.len() == ENTRY_LIMIT {
+                    limited = true;
+                    break;
+                }
+            }
+            entries.sort_by(|a, b| {
+                b.directory.cmp(&a.directory).then_with(|| {
+                    let order = match sort {
+                        Sort::Name => a.folded_name.cmp(&b.folded_name),
+                        Sort::Extension => a.path.extension().cmp(&b.path.extension()),
+                        Sort::Size => a.size_bytes.cmp(&b.size_bytes),
+                        Sort::Modified => a.modified.cmp(&b.modified),
+                    }
+                    .then_with(|| a.path.cmp(&b.path));
+                    if reverse { order.reverse() } else { order }
+                })
+            });
+            if let Some(parent) = path.parent() {
+                entries.insert(
+                    0,
+                    Entry {
+                        path: parent.into(),
+                        name: "..".into(),
+                        folded_name: "..".into(),
+                        directory: true,
+                        link: false,
+                        executable: false,
+                        size_bytes: 0,
+                        modified: UNIX_EPOCH,
+                        parent: true,
+                    },
+                );
+            }
+            Ok(Listing {
+                path,
+                entries,
+                limited,
+            })
+        })
+    }
+
+    pub fn job(self: &Arc<Self>, description: String, task: Task) -> Result<Job> {
+        let (tx, events) = mpsc::sync_channel(16);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let signal = cancel.clone();
+        let remote = self.clone();
+        let bytes = Arc::new(AtomicU64::new(0));
+        let reporter = Reporter {
+            sender: tx.clone(),
+            bytes: bytes.clone(),
+        };
+        std::thread::Builder::new().name("sftp-operation".into()).spawn(move || {
+            let result = remote.runtime.block_on(async {
+                let operation = async {
+                    match task {
+                        Task::Copy(transfer) => {
+                            for path in transfer.paths {
+                                let destination = transfer.destination.join(path.file_name().context("Missing source filename")?);
+                                remote.copy_one(&path, &destination, transfer.direction, &reporter, 0).await?;
+                            }
+                        }
+                        Task::Mkdir(path) => { remote.trace("WRITE SFTP mkdir", &path)?; remote.sftp.fs().create_dir(path).await?; }
+                        Task::Rename(plan) => {
+                            for (source, target) in plan {
+                                remote.trace("RENAME SFTP source", &source)?;
+                                remote.trace("WRITE SFTP rename destination", &target)?;
+                                remote.rename_no_replace(&source, &target).await?;
+                            }
+                        }
+                        Task::Move { paths, destination } => {
+                            let destination = files::logical_path(&destination)?;
+                            let into_dir = match remote.sftp.fs().metadata(&destination).await {
+                                Ok(meta) => meta.file_type().is_some_and(|kind| kind.is_dir()),
+                                Err(openssh_sftp_client::Error::SftpError(openssh_sftp_client::error::SftpErrorKind::NoSuchFile, _)) => false,
+                                Err(error) => return Err(error.into()),
+                            };
+                            ensure!(paths.len() == 1 || into_dir, "Multiple entries need an existing destination directory");
+                            for source in paths {
+                                let target = if into_dir { destination.join(source.file_name().context("Missing source name")?) } else { destination.clone() };
+                                remote.trace("MOVE SFTP source", &source)?;
+                                remote.trace("WRITE SFTP move destination", &target)?;
+                                remote.rename_no_replace(&source, &target).await?;
+                            }
+                        }
+                        Task::Delete(paths) => {
+                            for path in paths { remote.remove_one(&path, &reporter, 0).await?; }
+                        }
+                    }
+                    Ok::<_, anyhow::Error>(())
+                };
+                tokio::pin!(operation);
+                loop {
+                    tokio::select! {
+                        result = &mut operation => return result,
+                        _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                            ensure!(!signal.load(Ordering::Relaxed), "Operation cancelled; partial destination work may remain");
+                        }
+                    }
+                }
+            });
+            let _ = tx.send(Progress::Done(result)); // Closing the browser is the concrete recovery path.
+        })?;
+        Ok(Job {
+            cancel,
+            events,
+            description,
+            bytes,
+        })
+    }
+
+    fn trace(&self, action: &str, path: &Path) -> Result<()> {
+        files::trace(&format!("{action} {}", self.host), path)
+    }
+
+    fn copy_one<'a>(
+        &'a self,
+        source: &'a Path,
+        target: &'a Path,
+        direction: Direction,
+        progress: &'a Reporter,
+        depth: usize,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            ensure!(
+                depth < 512,
+                "Directory nesting exceeds transfer depth limit"
+            );
+            progress.item(source.into());
+            self.trace("READ copy source", source)?;
+            self.trace("WRITE copy destination", target)?;
+            match direction {
+                Direction::Upload => {
+                    let meta = fs::symlink_metadata(source)?;
+                    if meta.is_symlink() {
+                        self.sftp
+                            .fs()
+                            .symlink(fs::read_link(source)?, target)
+                            .await?;
+                    } else if meta.is_dir() {
+                        self.sftp.fs().create_dir(target).await?; // Refuse merges into existing folders.
+                        for child in fs::read_dir(source)? {
+                            let child = child?;
+                            self.copy_one(
+                                &child.path(),
+                                &target.join(child.file_name()),
+                                direction,
+                                progress,
+                                depth + 1,
+                            )
+                            .await?;
+                        }
+                    } else {
+                        ensure!(
+                            meta.is_file(),
+                            "Only regular files, folders, and symlinks can be copied"
+                        );
+                        let mut input = fs::File::open(source)?;
+                        let output = self
+                            .sftp
+                            .options()
+                            .write(true)
+                            .create_new(true)
+                            .open(target)
+                            .await?;
+                        let mut output = output;
+                        let mut buffer = [0u8; 65536];
+                        loop {
+                            let count = input.read(&mut buffer)?;
+                            if count == 0 {
+                                break;
+                            }
+                            output.write_all(&buffer[..count]).await?;
+                            progress.bytes.fetch_add(count as u64, Ordering::Relaxed);
+                        }
+                        output.close().await?;
+                    }
+                }
+                Direction::Download => {
+                    let meta = self.sftp.fs().symlink_metadata(source).await?;
+                    let kind = meta.file_type().context("SFTP server omitted file type")?;
+                    if kind.is_symlink() {
+                        symlink(self.sftp.fs().read_link(source).await?, target)?;
+                    } else if kind.is_dir() {
+                        fs::create_dir(target)?;
+                        let mut directory =
+                            Box::pin(self.sftp.fs().open_dir(source).await?.read_dir());
+                        while let Some(child) = directory.next().await {
+                            let child = child?;
+                            if child.filename() == Path::new(".")
+                                || child.filename() == Path::new("..")
+                            {
+                                continue;
+                            }
+                            ensure!(
+                                child.filename().components().count() == 1
+                                    && !child.filename().is_absolute(),
+                                "Invalid remote filename"
+                            );
+                            self.copy_one(
+                                &source.join(child.filename()),
+                                &target.join(child.filename()),
+                                direction,
+                                progress,
+                                depth + 1,
+                            )
+                            .await?;
+                        }
+                    } else {
+                        ensure!(
+                            kind.is_file(),
+                            "Only regular files, folders, and symlinks can be copied"
+                        );
+                        let mut output = fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(target)?;
+                        let mut input = self.sftp.open(source).await?;
+                        let mut offset = 0u64;
+                        loop {
+                            input.seek(std::io::SeekFrom::Start(offset)).await?;
+                            let Some(buffer) = input.read(65536, Default::default()).await? else {
+                                break;
+                            };
+                            ensure!(!buffer.is_empty(), "SFTP returned empty data without EOF");
+                            let count = buffer.len();
+                            offset += count as u64;
+                            output.write_all(&buffer)?;
+                            progress.bytes.fetch_add(count as u64, Ordering::Relaxed);
+                        }
+                        output.sync_all()?;
+                        input.close().await?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn remove_one<'a>(
+        &'a self,
+        path: &'a Path,
+        progress: &'a Reporter,
+        depth: usize,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            ensure!(
+                depth < 512,
+                "Directory nesting exceeds deletion depth limit"
+            );
+            self.trace("REMOVE SFTP entry", path)?;
+            progress.item(path.into());
+            let meta = self.sftp.fs().symlink_metadata(path).await?;
+            if meta
+                .file_type()
+                .context("SFTP server omitted file type")?
+                .is_dir()
+            {
+                let mut entries = Box::pin(self.sftp.fs().open_dir(path).await?.read_dir());
+                while let Some(item) = entries.next().await {
+                    let item = item?;
+                    if item.filename() == Path::new(".") || item.filename() == Path::new("..") {
+                        continue;
+                    }
+                    ensure!(
+                        item.filename().components().count() == 1 && !item.filename().is_absolute(),
+                        "Invalid remote filename"
+                    );
+                    self.remove_one(&path.join(item.filename()), progress, depth + 1)
+                        .await?;
+                }
+                self.sftp.fs().remove_dir(path).await?;
+            } else {
+                self.sftp.fs().remove_file(path).await?;
+            }
+            Ok(())
+        })
+    }
+
+    // The high-level library automatically uses POSIX rename, which overwrites.
+    // Use standard SFTP v3 RENAME for its no-replacement contract instead.
+    async fn rename_no_replace(&self, source: &Path, target: &Path) -> Result<()> {
+        let mut child = tokio::process::Command::new("ssh")
+            .args(["-T", "-S"])
+            .arg(&self.control)
+            .args(["-s", "--", &self.host, "sftp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut input = child.stdin.take().unwrap();
+        let mut output = child.stdout.take().unwrap();
+        async fn packet(output: &mut tokio::process::ChildStdout) -> Result<Vec<u8>> {
+            let length = output.read_u32().await?;
+            ensure!(length <= 65536, "Oversized SFTP response");
+            let mut data = vec![0; length as usize];
+            output.read_exact(&mut data).await?;
+            Ok(data)
+        }
+        tokio::time::timeout(Duration::from_secs(30), async {
+            input.write_all(&[0,0,0,5,1,0,0,0,3]).await?;
+            let version = packet(&mut output).await?;
+            ensure!(version.len() >= 5 && version[..5] == [2,0,0,0,3], "Expected SFTP v3 server");
+            let mut request = vec![18,0,0,0,1];
+            for path in [source, target] {
+                let bytes = path.as_os_str().as_bytes();
+                request.extend_from_slice(&u32::try_from(bytes.len())?.to_be_bytes());
+                request.extend_from_slice(bytes);
+            }
+            input.write_u32(u32::try_from(request.len())?).await?;
+            input.write_all(&request).await?;
+            let response = packet(&mut output).await?;
+            ensure!(response.len() >= 9 && response[..5] == [101,0,0,0,1], "Invalid SFTP rename response");
+            let code = u32::from_be_bytes(response[5..9].try_into()?);
+            ensure!(code == 0, "SFTP rename refused (status {code}); destination may exist, cross filesystems, or lack permissions");
+            Ok::<_, anyhow::Error>(())
+        }).await.context("SFTP rename timed out")??;
+        drop(input);
+        child.wait().await?;
+        Ok(())
+    }
+
+    pub fn rsync(&self, dialog: &SyncDialog, preview: bool) -> Result<Command> {
+        let mut command = Command::new("rsync");
+        command.args(["--secluded-args", "--itemize-changes", "--info=progress2"]);
+        if dialog.archive {
+            command.arg("-a");
+        } else {
+            command.args(["-r", "-l", "-t"]);
+        }
+        if dialog.update {
+            command.arg("-u");
+        }
+        if dialog.compress {
+            command.arg("-z");
+        }
+        if dialog.delete {
+            command.arg("--delete-delay");
+        }
+        if preview {
+            command.arg("--dry-run");
+        }
+        let shell = shlex::try_join([
+            "ssh",
+            "-S",
+            self.control.to_str().context("Invalid SSH control path")?,
+        ])?;
+        command.args(["-e", &shell, "--"]);
+        let local = dialog.local.join("");
+        let remote = format!("{}:{}", self.host, dialog.remote.join("").display());
+        match dialog.direction {
+            Direction::Upload => {
+                command.arg(local).arg(remote);
+            }
+            Direction::Download => {
+                command.arg(remote).arg(local);
+            }
+        }
+        Ok(command)
+    }
+}
