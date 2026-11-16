@@ -4902,3 +4902,279 @@ exec {} "$@"
     );
     Ok(())
 }
+
+#[test]
+fn help_uses_the_pager_for_f1_and_menu_and_cleans_up_after_errors() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = std::env::temp_dir().join(format!(
+        "vd-help-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing help pager fixtures {}", fixture.display());
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let pager = fixture.join("pager tool");
+        fs::write(
+            &pager,
+            r#"#!/bin/sh
+set -eu
+printf '%s\0' "$@" > "$HELP_RECORD/args"
+for help_file do :; done
+printf '%s' "$help_file" > "$HELP_RECORD/help-path"
+cat -- "$help_file" > "$HELP_RECORD/help-content"
+pwd -L > "$HELP_RECORD/pager-cwd"
+printf 'HELP_PAGER_READY\n'
+IFS= read -r response
+exit "${HELP_EXIT_STATUS:-0}"
+"#,
+        )?;
+        fs::set_permissions(&pager, fs::Permissions::from_mode(0o700))?;
+        let path = std::env::var_os("PATH").context("PATH missing")?;
+        for case in ["F1", "menu", "failed", "missing", "invalid"] {
+            let root = fixture.join(case);
+            let temporary = root.join("temporary");
+            fs::create_dir_all(&temporary)?;
+            fs::write(root.join("source-one.txt"), b"first source")?;
+            fs::write(root.join("source-two.txt"), b"second source")?;
+            fs::write(root.join("keep.txt"), b"unselected negative control")?;
+            let config = root.join("home/.config/vimdir/config.yaml");
+            fs::create_dir_all(config.parent().unwrap())?;
+            // A .txt association must not capture the help's temporary .txt file.
+            fs::write(
+                &config,
+                "viewers: {txt: {command: [must-not-run-help-viewer, '$path']}}",
+            )?;
+            let pager_command = match case {
+                "missing" => root.join("missing-pager").display().to_string(),
+                "invalid" => "'unterminated".into(),
+                _ => format!("'{}' --flag 'two words'", pager.display()),
+            };
+            let marker = fixture.join(format!("{case}-cwd"));
+            let mut session = Session::launch_with_env(
+                "/bin/bash",
+                &root,
+                &marker,
+                &path,
+                &[
+                    ("PAGER", std::ffi::OsStr::new(&pager_command)),
+                    ("HELP_RECORD", root.as_os_str()),
+                    ("TMPDIR", temporary.as_os_str()),
+                    (
+                        "HELP_EXIT_STATUS",
+                        std::ffi::OsStr::new(if case == "failed" { "2" } else { "0" }),
+                    ),
+                ],
+            )?;
+            session
+                .terminal
+                .write_all(b"/source-one\r /source-two\r /source-one\r")?;
+            session.wait_for(0, b"2 marked")?;
+            let start = session.output.len();
+            session.terminal.write_all(if case == "menu" {
+                b"\x1b[24~jjjjjjjj\r"
+            } else {
+                b"\x1bOP"
+            })?;
+            if matches!(case, "missing" | "invalid") {
+                session.wait_for(start, b"Operation failed")?;
+                session.wait_for(
+                    start,
+                    if case == "missing" {
+                        b"Help pager"
+                    } else {
+                        b"Invalid PAGER"
+                    },
+                )?;
+                ensure!(!root.join("args").exists(), "Invalid pager was launched");
+            } else {
+                session.wait_for(start, b"HELP_PAGER_READY")?;
+                eprintln!("Reading help pager records in {}", root.display());
+                let help = PathBuf::from(fs::read_to_string(root.join("help-path"))?);
+                ensure!(
+                    help.parent() == Some(temporary.as_path()),
+                    "Help ignored TMPDIR"
+                );
+                ensure!(
+                    fs::metadata(&help)?.permissions().mode() & 0o777 == 0o600,
+                    "Help file is not private"
+                );
+                let args = fs::read(root.join("args"))?;
+                let actual: Vec<_> = args
+                    .split(|byte| *byte == 0)
+                    .filter(|arg| !arg.is_empty())
+                    .collect();
+                ensure!(
+                    actual
+                        == [
+                            b"--flag".as_slice(),
+                            b"two words",
+                            help.as_os_str().as_encoded_bytes()
+                        ],
+                    "PAGER arguments changed"
+                );
+                let content = fs::read_to_string(root.join("help-content"))?;
+                ensure!(
+                    content.starts_with("vimdir")
+                        && content.contains("FTP and DOS execution are not implemented"),
+                    "Pager received truncated help"
+                );
+                ensure!(
+                    fs::read_to_string(root.join("pager-cwd"))? == format!("{}\n", root.display()),
+                    "Help changed cwd"
+                );
+                let start = session.output.len();
+                session.terminal.write_all(b"\r")?;
+                session.wait_for(
+                    start,
+                    if case == "failed" {
+                        b"Operation failed"
+                    } else {
+                        b"F12Menu"
+                    },
+                )?;
+                wait_for_help_cleanup(&temporary)?;
+                ensure!(!help.exists(), "Pager exit left a help file");
+                if case == "failed" {
+                    session.wait_for(start, b"exited with")?;
+                }
+            }
+            if matches!(case, "failed" | "missing" | "invalid") {
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b")?;
+                session.wait_for(start, b"[NORMAL]")?;
+            }
+            wait_for_help_cleanup(&temporary)?;
+            session.wait_for(start, b"2 marked")?;
+            let start = session.output.len();
+            session.terminal.write_all(b"r")?;
+            session.wait_for(start, b"[INPUT]")?;
+            session.wait_for(start, b"source-one.txt")?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b")?;
+            session.wait_for(start, b"[NORMAL]")?;
+            session.finish()?;
+            ensure!(
+                fs::read(root.join("source-one.txt"))? == b"first source"
+                    && fs::read(root.join("source-two.txt"))? == b"second source",
+                "Help modified selected files"
+            );
+            ensure!(
+                fs::read(root.join("keep.txt"))? == b"unselected negative control",
+                "Help changed an unrelated file"
+            );
+            ensure!(
+                fs::read_to_string(marker)? == format!("{}\n", root.display()),
+                "Help changed shell cwd"
+            );
+        }
+        Ok(())
+    })();
+    eprintln!("Removing help pager fixtures {}", fixture.display());
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
+fn help_defaults_to_real_less_and_searches_beyond_the_first_screen() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = std::env::temp_dir().join(format!(
+        "vd-help-less-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing real less help fixture {}", fixture.display());
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let bin = fixture.join("bin");
+        let temporary = fixture.join("temporary");
+        fs::create_dir(&bin)?;
+        fs::create_dir(&temporary)?;
+        let less = bin.join("less");
+        fs::write(
+            &less,
+            "#!/bin/sh\nprintf '%s' \"$1\" > \"$HELP_RECORD/help-path\"\nexec /usr/bin/less \"$@\"\n",
+        )?;
+        fs::set_permissions(less, fs::Permissions::from_mode(0o700))?;
+        fs::write(fixture.join("keep.txt"), b"negative control")?;
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+            &std::env::var_os("PATH").context("PATH missing")?,
+        )))?;
+        let marker = fixture.join("cwd");
+        let mut session = Session::launch_with_env(
+            "/bin/bash",
+            &fixture,
+            &marker,
+            &path,
+            &[
+                ("HELP_RECORD", fixture.as_os_str()),
+                ("TMPDIR", temporary.as_os_str()),
+                ("LESS", std::ffi::OsStr::new("")),
+                ("LESSOPEN", std::ffi::OsStr::new("")),
+                ("LESSCLOSE", std::ffi::OsStr::new("")),
+                ("LESSHISTFILE", std::ffi::OsStr::new("-")),
+                ("LC_ALL", std::ffi::OsStr::new("C")),
+            ],
+        )?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1bOP")?;
+        session.wait_for(start, b"NORMAL / VISUAL")?;
+        ensure!(
+            !session
+                .screen
+                .screen()
+                .contents()
+                .contains("FTP and DOS execution are not implemented"),
+            "Search negative control already visible"
+        );
+        let help = PathBuf::from(fs::read_to_string(fixture.join("help-path"))?);
+        let start = session.output.len();
+        session.terminal.write_all(b"/FTP and DOS execution\r")?;
+        session.wait_for(start, b"FTP and DOS execution are not implemented")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"q")?;
+        session.wait_for(start, b"F12Menu")?;
+        wait_for_help_cleanup(&temporary)?;
+        ensure!(!help.exists(), "Default pager leaked help");
+        session.finish()?;
+        ensure!(
+            fs::read(fixture.join("keep.txt"))? == b"negative control",
+            "Help modified a local file"
+        );
+        ensure!(
+            fs::read_to_string(marker)? == format!("{}\n", fixture.display()),
+            "Help changed shell cwd"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing real less help fixture {}", fixture.display());
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+fn wait_for_help_cleanup(temporary: &Path) -> Result<()> {
+    // The shell wrapper also keeps its cwd handoff file in TMPDIR until exit.
+    // Terminal restoration can precede cleanup; await actual filesystem state.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut remaining = Vec::new();
+        for entry in fs::read_dir(temporary)? {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("vimdir-help-")
+            {
+                remaining.push(entry.path());
+            }
+        }
+        if remaining.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Help files leaked: {remaining:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}

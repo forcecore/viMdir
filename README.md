@@ -62,6 +62,7 @@ are invoked at runtime for the corresponding actions:
 | Action | Required executable |
 | --- | --- |
 | F3 / Enter / Alt+V / menu View | `$PAGER`, or `less` when unset |
+| F1 / menu Help | `$PAGER`, or `less` when unset |
 | F4 edit | `$EDITOR`, or `vi` when unset |
 | Trash | `gio`, as described below |
 | `x` Extract here | `ark` (Qt/KDE runtime dependencies; no Rust bindings) |
@@ -511,8 +512,12 @@ Locally, F3, Enter on a file, Alt+V, and menu View run the external pager in the
 directory. It receives the original file path, without a vimdir preview size cap
 or text conversion. Quit the pager (`q` in `less`) to return immediately to the
 same cursor, marks, and logical cwd; no extra Enter is required. The pager controls
-its own keys, file-format handling, and resource use. Help, errors, and file
-information still use small internal dialogs.
+its own keys, file-format handling, and resource use. F1 and menu Help also use
+`$PAGER` (default `less`), independently of file-extension viewer associations.
+In less, `/` searches, `n`/`N` find the next/previous match, and `q` returns
+immediately to vimdir with cwd, cursor, and marks preserved. Help is embedded in
+the binary and written to a private temporary file, removed when the pager exits
+or fails to launch. Errors and file information still use small internal dialogs.
 
 F4 uses `$EDITOR` as an executable path (no embedded arguments), defaulting to
 `vi`. Shell commands run under `$SHELL -c` (Bash, Zsh, or a POSIX shell) in the displayed
@@ -721,6 +726,10 @@ metacharacters remain literal; unrelated files are negative controls. Binary-pro
 tests require the real `less` executable on `PATH`; they verify the visible key
 cues, Enter/No declining without an error dialog, Yes opening the file, and a
 plain-text negative control.
+
+Help tests cover F1/menu dispatch, pager arguments, viewer-association bypass,
+private temporary-file cleanup, failures, and cursor/selection/cwd preservation.
+A real `less` check verifies the default pager and searching beyond the first screen.
 
 Viewer-configuration tests cover case-insensitive and compound extensions,
 `$path` placement, literal arguments, non-UTF-8 filenames, config location and
