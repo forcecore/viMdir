@@ -55,6 +55,7 @@ are invoked at runtime for the corresponding actions:
 | F4 edit | `$EDITOR`, or `vi` when unset |
 | Trash | `gio`, as described below |
 | `x` Extract here | `ark` (Qt/KDE runtime dependencies; no Rust bindings) |
+| `C` Compress | `ark`, with support for the selected archive format |
 | Shell commands | `$SHELL`, or `/bin/sh` when unset |
 
 Install `less` (typically the `less` package) for default file viewing, or install
@@ -158,6 +159,7 @@ Typing in a dialog, command, shell input, or Search mode enters text normally.
 | `m` / F6 / Alt+M | Move |
 | `r` / F2 / Alt+R | Rename current entry |
 | `x` | Extract current/marked archives here with Ark |
+| `C` (Shift+C) | Compress current/marked files or folders with Ark |
 | `d` / Delete / F8 / Alt+D | Move current/marked entries to trash |
 | `D` / Shift+Delete | Permanently delete with explicit confirmation |
 | `.` / Ctrl+H / Alt+Z | Toggle hidden files |
@@ -279,6 +281,42 @@ If `ark` is not available on `PATH`, an **Ark required** alert asks you to insta
 it. Ark is a runtime dependency for this shortcut; there are no new Cargo or
 system-library build requirements. `x` remains ordinary text in Search and input
 modes and is disabled in the navigation-only F9 chooser.
+
+## Compress
+
+Press **`C` (Shift+C)** to compress marked files/folders, or the highlighted entry
+when nothing is marked. The dialog offers **`.tar.zst`, `.zip`, `.tar.gz`, `.7z`**
+in that order. It shows an editable name without the extension, the output folder
+(the current directory), and a live preview of the combined filename.
+
+The suggested name is the single input's stem, or the current directory's stem
+for multiple inputs. Only the last extension is removed: `example.tar.gz`
+suggests `example.tar`; a folder named `project.release` suggests `project`.
+At the filesystem root, the multiple-input fallback is `archive`.
+
+The name field starts focused. **Tab / Shift+Tab** changes fields; use
+**Left/Right or Up/Down** on the format field to choose an extension.
+**Ctrl+U** clears the name. **Enter** starts compression, except on the Cancel
+button; **Esc** or Enter on Cancel closes the dialog without running Ark.
+`C` remains text in Search/input modes and is disabled in the F9 chooser.
+
+Vimdir calls `ark --add-to OUTPUT INPUT...` directly, passing relative input
+names as separate arguments. Ark chooses the format from the output extension.
+All four formats were verified with the installed Ark; availability elsewhere
+depends on the distribution's Ark plugins, compression libraries, and helper
+packages. Vimdir needs no separate implementation per format and no additional
+Cargo dependencies. Install the appropriate Ark backend if a format is unavailable.
+
+Existing outputs, including symlinks, are refused. Ark writes into a private
+working folder beside the destination; after a successful exit and a nonempty
+regular output file, vimdir publishes it without replacing an existing file.
+Failures remove the working folder and preserve inputs. A process crash can
+leave a `.vimdir-compress-*` folder; its path is recorded in the log.
+Ark handles passwords, progress, and backend errors in its own dialogs. Some Ark
+errors can return exit status zero; vimdir checks that an output was produced
+but does not perform an archive-integrity test. Inspect Ark's messages too.
+Afterward the directory refreshes and surviving marks remain selected.
+Missing `ark` shows the same installation alert as extraction.
 
 ## File operations
 
@@ -449,8 +487,8 @@ navigation keeps the previous cwd and history; cancelled results are discarded.
 question was declined or that the file could not be read. Check the file path
 and permissions if you intended to view it; declining requires no action.
 
-`[VIMDIR-8]` means vimdir could not find the `ark` executable for Extract here.
-Install Ark and ensure `ark` is available on `PATH`, then retry `x`.
+`[VIMDIR-8]` means vimdir could not find `ark` for extraction or compression.
+Install Ark and ensure `ark` is available on `PATH`, then retry `x` or `C`.
 
 This version implements local browsing, MCD, and file management. Archive
 browsing, FTP/SFTP, DOS execution, configurable program keys, and persistent
@@ -538,6 +576,13 @@ archive arguments, marked-file priority, directory refresh, retained marks, and
 nonzero/cancelled operation recovery. An isolated `PATH` with no Ark
 checks the install alert; Search/input/F9 and parent-entry cases are negative
 controls. Source files and final shell cwd are checked independently on disk.
+
+Compression tests cover format order, single/multiple-input stem suggestions,
+name editing and previews, cancellation, marked inputs, overwrite refusal,
+publication races, missing Ark, and failure cleanup. A real-Ark PTY test creates
+all four formats and checks member payloads using independent `tar`/`7z` readers,
+with an unselected file as a negative control. Running that test requires `ark`
+with all four format backends, `tar`, `zstd`, and `7z`; Qt runs offscreen.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.
