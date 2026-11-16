@@ -254,6 +254,225 @@ impl Drop for Session {
 }
 
 #[test]
+fn ctrl_z_restores_the_terminal_and_fg_preserves_dialog_marks_and_shell_handoff() -> Result<()> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let fixture = std::env::temp_dir().join(format!(
+        "vd-suspend-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing suspend/resume fixtures {}", fixture.display());
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        for shell in ["/bin/bash", "/bin/zsh"] {
+            let root = fixture.join(Path::new(shell).file_name().unwrap());
+            let child = root.join("child");
+            fs::create_dir_all(&child)?;
+            fs::write(child.join("alpha.txt"), b"marked source")?;
+            fs::write(child.join("bravo.txt"), b"cursor source")?;
+            let final_cwd = root.join("final-cwd");
+            let (mut master, mut slave) = (-1, -1);
+            let size = libc::winsize {
+                ws_row: 24,
+                ws_col: 100,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            ensure!(
+                unsafe {
+                    libc::openpty(
+                        &mut master,
+                        &mut slave,
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                        &size,
+                    )
+                } == 0,
+                "openpty: {}",
+                std::io::Error::last_os_error()
+            );
+            // Each descriptor is owned by exactly one File.
+            let terminal = unsafe { File::from_raw_fd(master) };
+            let input = unsafe { File::from_raw_fd(slave) };
+            let flags = unsafe { libc::fcntl(master, libc::F_GETFL) };
+            ensure!(
+                flags >= 0
+                    && unsafe { libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK) } == 0,
+                "Cannot configure PTY master"
+            );
+            let binary = std::env::var_os("VIMDIR_TEST_BIN")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_vimdir")));
+            let mut command = Command::new(shell);
+            if shell.ends_with("bash") {
+                command.args(["--noprofile", "--norc", "-i"]);
+            } else {
+                command.args(["-f", "-i"]);
+            }
+            command
+                .current_dir(&root)
+                .env("PS1", "JOB_READY> ")
+                .env("PROMPT", "JOB_READY> ")
+                .env("TERM", "xterm-256color")
+                .env("HOME", root.join("home"))
+                .env("VIMDIR_BIN", binary)
+                .env(
+                    "JOB_WRAPPER",
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("shell/vimdir.sh"),
+                )
+                .env("JOB_ROOT", &root)
+                .env("JOB_FINAL_CWD", &final_cwd)
+                .env("XDG_CONFIG_HOME", root.join("config"))
+                .stdin(Stdio::from(input.try_clone()?))
+                .stdout(Stdio::from(input.try_clone()?))
+                .stderr(Stdio::from(input));
+            // A controlling terminal and a real interactive shell are essential:
+            // orphaned/noninteractive process groups can ignore SIGTSTP.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let mut session = Session {
+                child: command.spawn()?,
+                terminal,
+                output: Vec::new(),
+                screen: vt100::Parser::new(24.try_into().unwrap(), 100.try_into().unwrap(), 0),
+                frames: VecDeque::new(),
+            };
+            session.wait_for(0, b"JOB_READY> ")?;
+            let mut shell_attributes = std::mem::MaybeUninit::<libc::termios>::uninit();
+            ensure!(
+                unsafe {
+                    libc::tcgetattr(session.terminal.as_raw_fd(), shell_attributes.as_mut_ptr())
+                } == 0,
+                "Cannot read initial shell terminal attributes"
+            );
+            let shell_attributes = unsafe { shell_attributes.assume_init() };
+            let start = session.output.len();
+            session
+                .terminal
+                .write_all(br#"if [ -n "${BASH_VERSION-}" ]; then PROMPT_COMMAND=('export JOB_PROMPT_PRESERVED=yes'); else existing_prompt() { export JOB_PROMPT_PRESERVED=yes; }; precmd_functions=(existing_prompt); fi
+. "$JOB_WRAPPER"; vimdir "$JOB_ROOT"
+"#)?;
+            session.wait_for(start, b"F12Menu")?;
+            let start = session.output.len();
+            session.terminal.write_all(b"/child\r\r")?;
+            session.wait_for(start, format!("Path {}", child.display()).as_bytes())?;
+            let start = session.output.len();
+            session.terminal.write_all(b"/alpha\r /bravo\r")?;
+            session.wait_for(start, b"1 marked")?;
+            for mode in ["normal", "compression"] {
+                if mode == "compression" {
+                    let start = session.output.len();
+                    session.terminal.write_all(b"C\t\x15archive preserved")?;
+                    session.wait_for(start, b"archive preserved.tar.zst")?;
+                }
+                let foreground = unsafe { libc::tcgetpgrp(session.terminal.as_raw_fd()) };
+                ensure!(
+                    foreground > 0 && foreground != session.child.id() as i32,
+                    "Negative control: vimdir is not a separate foreground job"
+                );
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1a")?;
+                session.wait_for(start, b"JOB_READY> ")?;
+                ensure!(
+                    !session.screen.screen().alternate_screen()
+                        && !session.screen.screen().hide_cursor(),
+                    "Suspension left the shell on the alternate screen or hid its cursor"
+                );
+                ensure!(
+                    unsafe { libc::tcgetpgrp(session.terminal.as_raw_fd()) }
+                        == session.child.id() as i32,
+                    "Shell did not reclaim terminal"
+                );
+                let status_path = PathBuf::from(format!("/proc/{foreground}/status"));
+                eprintln!("Reading stopped job state {}", status_path.display());
+                let status = fs::read_to_string(&status_path)?;
+                ensure!(
+                    status
+                        .lines()
+                        .any(|line| line.starts_with("State:") && line.contains("T (stopped)")),
+                    "Job did not actually stop: {status}"
+                );
+                let mut attributes = std::mem::MaybeUninit::<libc::termios>::uninit();
+                ensure!(
+                    unsafe {
+                        libc::tcgetattr(session.terminal.as_raw_fd(), attributes.as_mut_ptr())
+                    } == 0,
+                    "Cannot read terminal attributes"
+                );
+                let attributes = unsafe { attributes.assume_init() };
+                // Interactive line editors use their own noncanonical settings.
+                // Compare with this shell's actual prompt, not stty sane defaults.
+                ensure!(
+                    attributes.c_lflag == shell_attributes.c_lflag
+                        && attributes.c_iflag == shell_attributes.c_iflag
+                        && attributes.c_oflag == shell_attributes.c_oflag,
+                    "Shell terminal settings changed after suspension"
+                );
+                let start = session.output.len();
+                session
+                    .terminal
+                    .write_all(b"unset JOB_PROMPT_PRESERVED; fg\n")?;
+                session.wait_for(
+                    start,
+                    if mode == "normal" {
+                        b"[NORMAL]"
+                    } else {
+                        b"[COMPRESS]"
+                    },
+                )?;
+                session.wait_for(start, b"1 marked")?;
+                if mode == "compression" {
+                    session.wait_for(start, b"archive preserved.tar.zst")?;
+                    let start = session.output.len();
+                    session.terminal.write_all(b"\x1b")?;
+                    session.wait_for(start, b"Compression cancelled")?;
+                }
+            }
+            session.rename_current("renamed.txt")?;
+            let start = session.output.len();
+            session.terminal.write_all(b"q")?;
+            session.wait_for(start, b"JOB_READY> ")?;
+            let start = session.output.len();
+            session
+                .terminal
+                .write_all(b"pwd -L > \"$JOB_FINAL_CWD\"; printf 'HOOK_%s\\n' \"$JOB_PROMPT_PRESERVED\"; printf 'VIMDIR_%s\\n' RETURNED\n")?;
+            session.wait_for(start, b"VIMDIR_RETURNED")?;
+            session.wait_for(start, b"HOOK_yes")?;
+            eprintln!(
+                "Reading final shell cwd {} and preserved files in {}",
+                final_cwd.display(),
+                child.display()
+            );
+            ensure!(
+                fs::read(&final_cwd)? == format!("{}\n", child.display()).as_bytes(),
+                "Suspension lost shell cwd handoff"
+            );
+            ensure!(
+                fs::read(child.join("renamed.txt"))? == b"cursor source"
+                    && fs::read(child.join("alpha.txt"))? == b"marked source",
+                "Suspension changed cursor or files"
+            );
+            ensure!(
+                !child.join("archive preserved.tar.zst").exists(),
+                "Suspension started compression"
+            );
+            session.terminal.write_all(b"exit\n")?;
+            session.wait_exit()?;
+        }
+        Ok(())
+    })();
+    eprintln!("Removing suspend/resume fixtures {}", fixture.display());
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
 fn shell_cd_updates_browser_and_parent_shell() -> Result<()> {
     let root = std::env::temp_dir().join(format!(
         "vimdir-shell-regression-{}-{}",

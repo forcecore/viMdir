@@ -18,6 +18,14 @@ that directory. The Bash/Zsh function uses a private temporary file containing
 the final path, terminated with NUL; spaces, Unicode, and newlines are supported.
 The file is removed afterward. A failed launch leaves your shell directory alone.
 
+**Ctrl+Z** suspends vimdir and restores the shell terminal. Run **`fg`** to resume
+with the same cursor, marked files, and open dialog. This works from every vimdir
+mode, including while a directory is loading. Normal shell job control is required.
+After resuming and quitting, the shell still changes to the browsed directory.
+The interactive wrapper installs a prompt hook (preserving existing hooks) to
+complete the directory handoff when a suspended job later exits. If upgrading,
+source `shell/vimdir.sh` again to load that wrapper change.
+
 For a permanent setup:
 
 ```sh
@@ -166,6 +174,7 @@ Typing in a dialog, command, shell input, or Search mode enters text normally.
 | `!` | Run a shell command in the displayed directory |
 | `:` | vimdir command input: `cd`, `mkdir`, `q` only |
 | `q` / Ctrl+Q / Alt+X | Exit to shell |
+| Ctrl+Z | Suspend; `fg` resumes in the shell |
 | Esc | Leave Visual mode or clear search; preserve marked files |
 
 Search mode edits the query with Backspace or Ctrl+U. Enter accepts it and
@@ -584,6 +593,11 @@ publication races, missing Ark, and failure cleanup. A real-Ark PTY test creates
 all four formats and checks member payloads using independent `tar`/`7z` readers,
 with an unselected file as a negative control. Running that test requires `ark`
 with all four format backends, `tar`, `zstd`, and `7z`; Qt runs offscreen.
+
+Suspend/resume tests use interactive Bash and Zsh with a controlling PTY. They
+verify the kernel's stopped-job state, terminal ownership and settings, `fg`,
+preserved cursor/marks/dialog input, and the final shell directory. Unchanged
+source payloads and the absence of an archive provide negative controls.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.
