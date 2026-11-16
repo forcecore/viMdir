@@ -2,15 +2,17 @@
 
 ## Project Structure & Module Organization
 
-Vimdir is a Linux terminal file manager written in Rust 2024 using Crossterm and Ratatui.
+Vimdir is a Rust 2024 Linux terminal file manager using Crossterm/Ratatui.
 
-- `src/app.rs`: application state, modal input, and command dispatch.
-- `src/ui.rs`: terminal rendering and help text.
+- `src/app.rs`: application state, modal input, command dispatch, and pager help.
+- `src/ui.rs`: rendering and help.
 - `src/files.rs`: filesystem operations and operation logging.
-- `src/listing.rs`: asynchronous directory loading and cancellation.
+- `src/listing.rs`: bounded asynchronous directory loading and cancellation.
+- `src/remote.rs`, `src/remote_actions.rs`: OpenSSH/SFTP jobs and pane orchestration.
+- `src/connections.rs`, `src/preview.rs`: recent targets, completion, and bounded remote previews.
 - `src/tree.rs`, `src/compress.rs`, `src/config.rs`: MCD navigation, archive creation, and viewer configuration.
 - `shell/vimdir.sh`: Bash/Zsh integration for cwd handoff and suspend/resume.
-- `tests/shell_cd.rs`: integration tests driving the executable through a PTY; `tests/slow_directory.c` simulates slow reads.
+- `tests/shell_cd.rs`: executable PTY tests; `tests/slow_directory.c`: slow-read simulation.
 - `dos/` and `linm/`: reference implementations, not build dependencies. Preserve their licensing.
 
 ## Build, Test, and Development Commands
@@ -20,24 +22,24 @@ Vimdir is a Linux terminal file manager written in Rust 2024 using Crossterm and
 - `source shell/vimdir.sh`: enable shell cwd integration; set `VIMDIR_BIN="$PWD/target/release/vimdir"` for development.
 - `cargo fmt --check`: check formatting.
 - `cargo clippy --locked --all-targets -- -D warnings`: lint all targets.
-- `cargo test --locked`: run unit and terminal integration tests.
+- `cargo test --locked -- --test-threads=1`: run unit/PTY tests without concurrent `/tmp` fixture-removal races.
 
 ## Coding Style & Naming Conventions
 
-Use four-space indentation and repository `rustfmt.toml` settings. Follow Rust conventions: `snake_case` functions/modules, `PascalCase` types, and `SCREAMING_SNAKE_CASE` constants. Prefer early returns, small focused modules, and contextual errors. Preserve logical symlink paths, modal key separation, bounded directory listings, and explicit confirmation for destructive actions. Log filesystem paths through `files::trace`.
+Use four-space indentation and `rustfmt.toml`. Use `snake_case` functions/modules, `PascalCase` types, and `SCREAMING_SNAKE_CASE` constants. Prefer early returns, focused modules, and contextual errors. Preserve logical paths, modal keys, bounded listings, and destructive-action confirmations. Log filesystem paths through `files::trace`.
 
 ## Testing Guidelines
 
-Recommend proposed tests and obtain user acceptance before writing them. Use descriptive behavior-based `#[test]` names. Terminal tests use `vt100` and must verify independent filesystem/process state, include negative controls, and clean up fixtures. Run focused tests first, then appropriate broader checks.
+Recommend tests and obtain user acceptance before writing them. Use descriptive behavior-based `#[test]` names. PTY tests use `vt100`; verify independent filesystem/process state, include negative controls, and clean fixtures. Run focused checks before broader checks.
 
-The suite needs Bash, Zsh, GIO, less, a C compiler, and Ark with archive backends plus `tar`, `zstd`, and `7z`. Cross-filesystem tests require distinct filesystems; configure `VIMDIR_CROSS_FS_TEST_DIR` when necessary. See README for details.
+Tests need Bash, Zsh, GIO, less, gzip, a C compiler, Ark/backends, tar, zstd, and 7z. Cross-filesystem tests need distinct filesystems (`VIMDIR_CROSS_FS_TEST_DIR`). Opt-in `tests/sftp_localhost.py` uses passwordless localhost SSH with rsync/gzip; `tests/sftp_e2e.py` manages isolated sshd through PM2. Keep fixtures disposable and HOME/XDG state isolated.
 
 ## Commit & Pull Request Guidelines
 
-Use `jj`. Run `jj fix src tests` before committing. Recent subjects use concise imperative descriptions, such as “Focus archive format first in compression dialog.” Ask about intermediate commits for substantial work; never push or move main/master bookmarks without instruction.
+Use `jj`; run `jj fix src tests` before committing. Write concise imperative subjects. Ask about intermediate commits for substantial work; never push or move main/master bookmarks without instruction.
 
-PR descriptions should explain the resulting behavior, validation, and runtime requirements. Link relevant issues and include terminal captures when they clarify UI changes.
+PRs should explain behavior, validation, and runtime requirements; link issues and include useful terminal captures.
 
 ## Configuration & External Programs
 
-Viewer associations live in `$XDG_CONFIG_HOME/vimdir/config.yaml`, falling back to `~/.config/vimdir/config.yaml`; see `config.example.yaml`. Reject unknown configuration keys. External tools are runtime dependencies. Preserve source files on failures and never silently replace trash with permanent deletion.
+Viewers use `$XDG_CONFIG_HOME/vimdir/config.yaml` (`~/.config` fallback); see `config.example.yaml`. Commands are argument lists; pipelines require an explicit shell. Reject unknown keys. Successful targets persist under `$XDG_STATE_HOME/vimdir/connections.yaml` (`~/.local/state` fallback). Never inspect private SSH files; OpenSSH consumes authentication settings. External tools are runtime dependencies. Preserve sources on failures; never replace trash with permanent deletion.

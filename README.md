@@ -7,7 +7,7 @@ scratch in Rust; `dos/` and `linm/` are references, not build dependencies.
 ## Run — and return your shell to the directory you browsed
 
 ```sh
-cargo build --release
+cargo build --release --locked
 export VIMDIR_BIN="$PWD/target/release/vimdir"
 source "$PWD/shell/vimdir.sh"
 vimdir
@@ -61,7 +61,7 @@ are invoked at runtime for the corresponding actions:
 
 | Action | Required executable |
 | --- | --- |
-| F3 / Enter / Alt+V / menu View | `$PAGER`, or `less` when unset |
+| F3 / Enter / Alt+V / menu View | Configured extension viewer; otherwise `$PAGER`, or `less` when unset |
 | F1 / menu Help | `$PAGER`, or `less` when unset |
 | F4 edit | `$EDITOR`, or `vi` when unset |
 | Trash | `gio`, as described below |
@@ -86,6 +86,7 @@ It is parsed as arguments, not executed as shell code: pipes, redirects,
 variables, and command substitutions are not evaluated. Use an executable wrapper
 script for a more elaborate setup. An empty or malformed `PAGER` is an error.
 The selected file's absolute path is appended as one argument.
+For help, the appended path refers to a temporary copy of the embedded help.
 
 For archive listings and compressed or converted previews, optionally install
 and configure [lesspipe](https://lesspipe.org/docs.html) for `less`. Its helper
@@ -97,10 +98,10 @@ When the pager executable is named `less`, vimdir shows these cues before launch
 `q` returns to vimdir; at the initial binary-file question, type `y` then Enter
 to view, or press Enter alone (default **No**) to cancel. `n` then Enter also
 cancels. Vimdir keeps less's own confirmation and does not force binary files open.
-Less returns status 1 both when a binary file is declined and for some read
-errors. Vimdir reports this in its status bar instead of opening a failure dialog;
-it does not assume which happened. Missing executables and other failure statuses
-still show an error dialog.
+For file viewing, less returns status 1 both when a binary file is declined and
+for some read errors. Vimdir reports this in its status bar instead of opening a
+failure dialog; it does not assume which happened. Missing executables and other
+failure statuses still show an error dialog.
 
 ## Viewers by extension
 
@@ -131,9 +132,10 @@ personal configuration automatically.
   `$path` as a **separate argument**, anywhere after the executable. It becomes
   the original absolute file path, preserving spaces, Unicode, and filename bytes.
   Do not use embedded forms such as `--file=$path`; use `--file`, `$path` instead.
-- No shell is invoked. Other `$variables`, `~`, pipes, redirects, and substitutions
+- No shell is invoked automatically. Other `$variables`, `~`, pipes, redirects, and substitutions
   are not expanded. Use an absolute executable path or a program found on `PATH`.
   An argument containing spaces is one YAML string, not a shell-quoted command.
+  To use a pipeline, explicitly invoke a shell, as in the example below.
 - F3, Enter on a file, Alt+V, and menu View share these associations. F4 still
   uses `$EDITOR`. Unmatched files use `$PAGER`; a missing or failing associated
   viewer reports its result and never silently falls back to another program.
@@ -146,6 +148,20 @@ restart vimdir after changes. Unknown fields, duplicate extensions, malformed
 YAML, empty commands, and commands without `$path` are errors naming the config
 file. Viewer program availability is checked when invoked, so associations can
 remain configured on machines without every viewer installed.
+
+For example, decompress a `.log.gz` file into `less`:
+
+```yaml
+viewers:
+  log.gz:
+    command: ["sh", "-c", 'zcat -- "$1" | less', "vimdir-viewer", "$path"]
+```
+
+`vimdir-viewer` is an arbitrary label supplying the shell's `$0`, not a vimdir
+macro or executable. Vimdir replaces the separate `$path` argument with the file
+path, which becomes the shell's `$1`. Quoting `"$1"` preserves the filename.
+Putting `"|"` directly in a command list passes a literal argument to the program;
+it does not create a pipe. The same example is in `config.example.yaml`.
 
 ## Modes and keys
 
@@ -167,7 +183,8 @@ Typing in a dialog, command, shell input, or Search mode enters text normally.
 | `n` / `N` | Next / previous search match, wrapping at either end |
 | Space | Mark/unmark current entry and advance |
 | `v` | Start/end range selection; moving extends or shrinks the range |
-| `*`, Ctrl+A / Alt+U | Invert selection, select all / clear all |
+| `*` | Invert selection |
+| Ctrl+A / Alt+U | Select all when no files are marked; otherwise clear all marks |
 | `+` / `-` | Select / deselect by wildcard |
 | `c` / Insert / Alt+C | Copy |
 | `m` / F6 / Alt+M | Move |
@@ -243,7 +260,8 @@ cursor, and query. Marks survive searches and still apply to operations even
 when their files are outside the current results. Small-directory search keeps
 nonmatching entries visible as before.
 
-Reads share one worker, with at most one queued request per open browser.
+Local reads share one worker; each SFTP connection has a separate reader, with
+at most one queued request per open browser.
 Cancellation discards late results and stops reads between filesystem calls.
 A blocked kernel filesystem call must return before the worker can read another
 directory; the UI can still redraw, cancel, or quit. There is no disk-wide index
@@ -299,8 +317,10 @@ stored file is bounded to 64 KiB. Invalid history files produce an error naming
 the file instead of silently discarding entries.
 
 The left pane is local and the right pane is remote. **Tab** switches focus;
-the `>` label identifies the active side. Each side keeps its own cursor, marks,
-history, search, and hidden-file setting. Enter opens folders, Backspace goes up,
+the `>` label and bright cyan cursor identify the active side. The other cursor
+uses muted gray without bold text; switching focus preserves both positions for
+rsync. Each side keeps its own cursor, marks, history, search, and hidden-file
+setting. Enter opens folders, Backspace goes up,
 `H/L` browses history, and `.` or Ctrl+H toggles hidden files. Remote listings
 have the same spinner, cancellation, 5,000-entry display cap, and whole-directory
 search as local listings. Network reads use a separate worker. Press **`s`** again
@@ -521,14 +541,16 @@ If GIO is missing or a filesystem refuses trashing, vimdir shows the error and
 stops the batch. It never falls back to permanent deletion. Earlier entries in
 the batch may already have been trashed; those remain recoverable.
 
-Operations run in the foreground. An error can leave partial work; the error
-message and operation log identify paths. No automatic retries or rollback.
+Local file operations run in the foreground; SFTP jobs show progress and support
+Esc cancellation. An error can leave partial work; the error message and operation
+log identify paths. No automatic retries or rollback.
 Permissions are preserved by copy, but ownership, hard-link relationships,
 filesystem attributes, and modification times are not preserved.
 
-Locally, F3, Enter on a file, Alt+V, and menu View run the external pager in the displayed
-directory. It receives the original file path, without a vimdir preview size cap
-or text conversion. Quit the pager (`q` in `less`) to return immediately to the
+Locally, F3, Enter on a file, Alt+V, and menu View run the configured extension
+viewer or the external pager in the displayed directory. It receives the original
+file path, without a vimdir preview size cap or text conversion. Quit the pager
+(`q` in `less`) to return immediately to the
 same cursor, marks, and logical cwd; no extra Enter is required. The pager controls
 its own keys, file-format handling, and resource use. F1 and menu Help also use
 `$PAGER` (default `less`), independently of file-extension viewer associations.
@@ -645,9 +667,10 @@ The connection stays open. Check the named state directory and file permissions;
 correct the problem before reconnecting. Unknown or malformed history entries
 must be corrected in the named file, or remove the file to clear history.
 
-This version implements local/SFTP browsing, local MCD, and file management. Archive
-browsing, FTP, DOS execution, configurable program keys, and persistent
-settings are not implemented.
+This version implements local/SFTP browsing, local MCD, and file management.
+Viewer associations and recent connection targets persist; sorting, column count,
+and hidden-file preferences are not saved across launches. Internal archive
+browsing, FTP, DOS execution, and custom key bindings are not implemented.
 
 ## Development
 
@@ -655,8 +678,12 @@ settings are not implemented.
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo test --locked -- --test-threads=1
 cargo build --locked
 ```
+
+Use the sequential test command for the full PTY suite: parallel fixtures can
+vanish while another test scans `/tmp`, causing an unrelated listing failure.
 
 An opt-in runner can use your existing passwordless **`ssh localhost`**:
 

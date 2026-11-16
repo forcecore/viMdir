@@ -35,7 +35,8 @@ NORMAL / VISUAL
   hjkl / arrows       Move cursor (h/l move between file columns)
   Enter               Enter directory or view file
   Backspace           Parent directory
-  ~ / |, \\            Home, root directory
+  ~ or |              Home directory
+  \\                   Root directory
   gg / G              First / last entry
   Ctrl+D / Ctrl+U     Half-page down / up
   PgUp/PgDn           Full-page down / up
@@ -45,7 +46,7 @@ NORMAL / VISUAL
   Space               Mark/unmark current entry and advance
   v                   Start/end range selection; motions extend it
   *                   Invert selection
-  Ctrl+A / Alt+U      Select all / clear all
+  Ctrl+A / Alt+U      Select all if unmarked; otherwise clear all marks
   + / -               Select/deselect by wildcard
   Esc                 Leave Visual or clear search; preserve marks
 
@@ -88,6 +89,7 @@ INPUT
   Ctrl+U / Backspace  Clear / edit text
   ! shell: $@         Marked paths, or highlighted entry if none marked
   ! shell: $1         First path; no quotes needed (literal vimdir macros)
+  ! shell: $#         Number of supplied paths; do not quote $@ or $1 macros
   F9 in Copy/Move     Smaller navigation-only destination browser
   F10 in Copy/Move    Choose destination with MCD; Enter fills field
                       Esc in MCD returns to the unchanged field
@@ -111,12 +113,23 @@ MCD
   Home/End, gg/G      First / last directory
   Dot-directories included; symlinks excluded to prevent cycles
 
+COMPRESSION (C)
+  Formats             .tar.zst, .zip, .tar.gz, .7z; format starts focused
+  Up/Down             Move between format, editable name, and buttons
+  Left/Right          Change format, or choose OK/Cancel on the button row
+  Tab / Shift+Tab     Move between fields and buttons
+  Ctrl+U / Backspace  Clear / edit name; combined output filename is shown
+  Enter / Esc         Create archive (unless on Cancel) / cancel
+
 FILE VIEWING
   F3 / Enter          Use configured extension viewer, or $PAGER / less
   Viewer controls     Use the pager's own keys; q exits less
   On pager exit       Return immediately, preserving cursor and marks
   LESSOPEN/lesspipe    Optional external format previews
-  config.yaml         ~/.config/vimdir/config.yaml: viewers, command lists, $path
+  Config              $XDG_CONFIG_HOME/vimdir/config.yaml
+  Config fallback     ~/.config/vimdir/config.yaml; restart after editing
+  Viewer commands     Executable/argument lists; $path is a separate argument
+  Pipelines           Invoke sh -c explicitly; see config.example.yaml
 
 HELP (F1 / menu Help)
   $PAGER / less       Full help in your pager; quit to return immediately
@@ -137,7 +150,12 @@ SFTP
   Connection prompt   Up/Down recall history; Tab/Shift+Tab complete a prefix
   Connection editing  Left/Right, Home/End, Backspace/Delete; Ctrl+U clears
   Connection errors   Keep the input editable; correct it and press Enter again
+  Connection history  Last 50 successful targets; no passwords/keys saved
+  History file        $XDG_STATE_HOME/vimdir/connections.yaml
+  History fallback    ~/.local/state/vimdir/connections.yaml; remove to clear
+  Completion source   Saved targets including paths; Enter still required
   Tab                 Switch Local / Remote focus; each side keeps its marks
+  Pane cursors        Bright cyan: focused; muted gray: unfocused (both kept)
   c                   Confirm copy from focused side to other directory
   r / m / F7          Rename / move within the active side / mkdir
   D                   Confirm permanent removal; remote trash is unavailable
@@ -147,7 +165,9 @@ SFTP
   Preview             rsync dry run; Enter returns to the unchanged dialog
   Transfer            Byte progress; Esc cancels; partial work can remain
   SSH                 Uses OpenSSH config, keys, agent, host aliases and jump hosts
-  Remote preview      F3 / Enter: files < 10 MB; gzip needed locally and remotely
+  Remote preview      F3 / Enter: strictly less than 10,000,000 bytes (10 MB)
+  Preview tools       gzip locally/remotely, plus remote SSH shell access
+  Preview cleanup     Temporary copy removed after viewer exits; edits not uploaded
   Remote limitations  Edit, shell, Ark, MCD and the command menu are local only
 
 FTP and DOS execution are not implemented. F11 has no binding.";

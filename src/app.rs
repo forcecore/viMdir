@@ -2401,7 +2401,7 @@ pub fn run() -> Result<()> {
     while let Some(arg) = args.next() {
         if arg == "--help" || arg == "-h" {
             println!(
-                "vimdir [DIRECTORY] [--cwd-file FILE]\n\nModal terminal file manager. q / Alt+X / Ctrl+Q exits. F1 shows help.\n/ searches; : opens vimdir commands; ! runs shell commands.\nSource shell/vimdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit."
+                "vimdir [DIRECTORY] [--cwd-file FILE]\n\nModal terminal file manager. q closes remote (with confirmation), or exits locally.\nCtrl+Q / Alt+X exits to the local shell directory. F1 opens help in $PAGER / less.\n/ searches; : opens vimdir commands; ! runs shell commands.\ns connects SFTP with recent-target history and Tab completion.\nSource shell/vimdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit."
             );
             return Ok(());
         }
