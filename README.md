@@ -13,8 +13,10 @@ source "$PWD/shell/vimdir.sh"
 vimdir
 ```
 
-Browse into a directory and press **q**, **Alt+X**, or **Ctrl+Q**. Your shell changes to
-that directory. The Bash/Zsh function uses a private temporary file containing
+Browse into a local directory and press **q**, **Alt+X**, or **Ctrl+Q**. Your shell changes to
+that directory. While connected to SFTP, **q** or **:q** asks to close the remote
+connection and return to local browsing; **Ctrl+Q / Alt+X** exits vimdir entirely.
+The Bash/Zsh function uses a private temporary file containing
 the final path, terminated with NUL; spaces, Unicode, and newlines are supported.
 The file is removed afterward. A failed launch leaves your shell directory alone.
 
@@ -152,7 +154,7 @@ Typing in a dialog, command, shell input, or Search mode enters text normally.
 | Key | Normal-mode action |
 | --- | --- |
 | `hjkl` / arrows | Move entries; `h/l` move between file columns |
-| Enter / Tab | Enter directory or view file |
+| Enter | Enter directory or view file |
 | Backspace | Parent directory |
 | `~` / `\` | Home / root directory |
 | `gg` / `G`, Home / End | First / last entry |
@@ -175,7 +177,8 @@ Typing in a dialog, command, shell input, or Search mode enters text normally.
 | `.` / Ctrl+H / Alt+Z | Toggle hidden files |
 | `!` | Run a shell command in the displayed directory |
 | `:` | vimdir command input: `cd`, `mkdir`, `q` only |
-| `q` / Ctrl+Q / Alt+X | Exit to shell |
+| `q` / `:q` | Confirm closing an open remote connection; otherwise exit to shell |
+| Ctrl+Q / Alt+X | Exit vimdir to the local shell directory |
 | Ctrl+Z | Suspend; `fg` resumes in the shell |
 | `s` | Connect/disconnect SFTP in Normal mode |
 | Tab in SFTP mode | Switch Local/Remote focus |
@@ -205,7 +208,7 @@ mode and function-key bindings provide alternatives.
 ```text
 :cd PATH       change directory; bare :cd goes home
 :mkdir NAME    create one directory
-:q             quit to shell
+:q             close remote with confirmation, or quit to shell when local only
 ```
 
 The path is the entire remainder of the command, optionally enclosed in matching
@@ -281,8 +284,14 @@ history, search, and hidden-file setting. Enter opens folders, Backspace goes up
 `H/L` browses history, and `.` or Ctrl+H toggles hidden files. Remote listings
 have the same spinner, cancellation, 5,000-entry display cap, and whole-directory
 search as local listings. Network reads use a separate worker. Press **`s`** again
-to disconnect and restore the previous local column layout. Exiting from either
-side hands the local directory back to your shell.
+to disconnect and restore the previous local column layout. **q** and **:q** in
+either pane instead ask **Close remote?**, with No selected. Y then Enter closes
+the connection; Enter on No or Esc preserves both panes, their cursors and marks.
+Confirmed closure returns to local browsing. **Ctrl+Q / Alt+X** exits vimdir from
+the browser and hands the local directory back to your shell.
+
+Tab is unbound in the local browser; Enter opens directories/files. Dialogs keep
+their own Tab navigation.
 
 **Copy (`c`, Insert, Alt+C):** marked entries in the focused pane are sources;
 without marks, the highlighted entry is used. The other pane's current directory
@@ -307,6 +316,10 @@ those two paths and defaults to copying contents from the focused side to the
 other side. Directory names may differ; no extra containing folder is added.
 Marks, search, hidden-file settings, and the display cap do not limit the contents
 rsync processes. The operation updates existing destination files.
+
+Inter-host copy, rsync, and close-remote confirmations use a plum background and
+amber accents, distinct from local dialogs. Direction/path headings, checkboxes,
+and focused buttons are color coded; enabled rsync deletion is highlighted red.
 
 | Option | Default | Effect |
 | --- | --- | --- |

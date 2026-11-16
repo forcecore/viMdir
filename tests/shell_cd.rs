@@ -231,6 +231,22 @@ exit "$vimdir_result""#,
         self.wait_active_status(start, "Remote operation complete")
     }
 
+    fn colors_for(&self, needle: &str) -> Result<(vt100::Color, vt100::Color)> {
+        for (row, line) in self.screen.screen().contents().lines().enumerate() {
+            if let Some(index) = line.find(needle) {
+                // These assertions use ASCII UI labels; borders occupy one cell.
+                let column = line[..index].chars().count();
+                let cell = self
+                    .screen
+                    .screen()
+                    .cell(row as u16, column as u16)
+                    .context("UI label outside terminal bounds")?;
+                return Ok((cell.fgcolor(), cell.bgcolor()));
+            }
+        }
+        bail!("UI label not visible: {needle}")
+    }
+
     fn wait_active_status(&mut self, start: usize, expected: &str) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -282,6 +298,84 @@ impl Drop for Session {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[test]
+fn local_browser_tab_does_not_open_files_or_enter_directories() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!(
+        "vd-local-tab-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing local Tab fixtures {}", root.display());
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        fs::create_dir(root.join("folder"))?;
+        fs::write(root.join("file.txt"), b"cursor payload")?;
+        fs::write(root.join("untouched.txt"), b"negative control")?;
+        let pager = root.join("pager");
+        fs::write(
+            &pager,
+            "#!/bin/sh\nprintf called > pager-called\nprintf 'PAGER_CALLED\\n'\nIFS= read -r response\n",
+        )?;
+        fs::set_permissions(&pager, fs::Permissions::from_mode(0o700))?;
+        let path = std::env::var_os("PATH").context("PATH missing")?;
+        let marker = root.join("cwd");
+        let mut session = Session::launch_with_env(
+            "/bin/bash",
+            &root,
+            &marker,
+            &path,
+            &[("PAGER", pager.as_os_str())],
+        )?;
+        let start = session.output.len();
+        session.terminal.write_all(b"/file.txt\r\t")?;
+        session.wait_for(start, b"Search accepted")?;
+        session.rename_current("renamed.txt")?;
+        ensure!(
+            !root.join("pager-called").exists(),
+            "Tab launched the viewer"
+        );
+        let start = session.output.len();
+        session
+            .terminal
+            .write_all(b"/folder\r\t:mkdir stayed-local\r")?;
+        session.wait_for(start, b"Created directory:")?;
+        ensure!(
+            root.join("stayed-local").is_dir() && !root.join("folder/stayed-local").exists(),
+            "Tab entered a folder"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"/folder\r\r")?;
+        session.wait_for(
+            start,
+            format!("Path {}", root.join("folder").display()).as_bytes(),
+        )?;
+        let start = session.output.len();
+        session.terminal.write_all(b":mkdir entered-with-enter\r")?;
+        session.wait_for(start, b"Created directory:")?;
+        session.terminal.write_all(b"q")?;
+        session.wait_exit()?;
+        eprintln!("Reading local Tab ground truth in {}", root.display());
+        ensure!(
+            root.join("folder/entered-with-enter").is_dir(),
+            "Enter no longer enters directories"
+        );
+        ensure!(
+            fs::read(root.join("renamed.txt"))? == b"cursor payload"
+                && fs::read(root.join("untouched.txt"))? == b"negative control",
+            "Tab changed cursor/files"
+        );
+        ensure!(
+            fs::read(&marker)? == format!("{}\n", root.join("folder").display()).as_bytes(),
+            "Local q no longer exits to shell cwd"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing local Tab fixtures {}", root.display());
+    fs::remove_dir_all(&root)?;
+    result
 }
 
 #[test]
@@ -410,6 +504,17 @@ fn ctrl_z_restores_the_terminal_and_fg_preserves_dialog_marks_and_shell_handoff(
                 let start = session.output.len();
                 session.terminal.write_all(b"\x1a")?;
                 session.wait_for(start, b"JOB_READY> ")?;
+                // Leaving the alternate screen can reveal an old shell prompt
+                // before SIGTSTP has stopped the job and the shell reclaims it.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while unsafe { libc::tcgetpgrp(session.terminal.as_raw_fd()) }
+                    != session.child.id() as i32
+                {
+                    ensure!(Instant::now() < deadline, "Shell did not reclaim terminal");
+                    session.pump()?;
+                    thread::sleep(Duration::from_millis(10));
+                }
+                session.pump()?;
                 ensure!(
                     !session.screen.screen().alternate_screen()
                         && !session.screen.screen().hide_cursor(),
@@ -3343,6 +3448,8 @@ printf 'extracted fixture' > "$ARK_RECORD/extracted.txt"
                 let start = session.output.len();
                 session.terminal.write_all(b"x")?;
                 session.wait_for(start, b"Extract confirmation")?;
+                session.wait_for(start, b"Input archive")?;
+                session.wait_for(start, b"Extract into:")?;
                 ensure!(
                     !browser.join("args").exists() && !browser.join("extracted.txt").exists(),
                     "Ark started before confirmation"
@@ -4046,7 +4153,20 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
         std::env::split_paths(&std::env::var_os("PATH").context("PATH missing")?),
     ))?;
     let marker = fixture.join("shell-cwd");
-    let mut session = Session::launch_with_path("/bin/bash", &local, &marker, &path)?;
+    let mut session = Session::launch_with_env(
+        "/bin/bash",
+        &local,
+        &marker,
+        &path,
+        &[("NO_COLOR", std::ffi::OsStr::new(""))],
+    )?;
+    let start = session.output.len();
+    session.terminal.write_all(b"c")?;
+    session.wait_for(start, b"Copy to directory")?;
+    let local_dialog_background = session.colors_for("Copy to directory")?.1;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(start, b"[NORMAL]")?;
     let start = session.output.len();
     session.terminal.write_all(b"s")?;
     session.wait_for(start, b"SFTP: SSH alias")?;
@@ -4062,6 +4182,22 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     session.wait_for(start, b"Copy confirmation")?;
     session.wait_for(start, b"Copy 2 entries?")?;
     session.wait_for(start, "Local → Remote".as_bytes())?;
+    session.wait_for(start, b"[ No ]")?;
+    let remote_background = session.colors_for("Existing entries will be refused.")?.1;
+    let remote_focus = session.colors_for("[ No ]")?;
+    ensure!(
+        remote_background != local_dialog_background,
+        "Remote copy reused the local dialog palette: remote={remote_background:?}, local={local_dialog_background:?}\n{}",
+        session.screen.screen().contents()
+    );
+    ensure!(
+        remote_focus.1 != remote_background && remote_focus != session.colors_for("[ Yes ]")?,
+        "Copy confirmation lacks a highlighted default No button"
+    );
+    ensure!(
+        session.colors_for("Copy 2 entries?")?.0 != session.colors_for("Source:")?.0,
+        "Copy direction lacks an accent color"
+    );
     ensure!(
         !remote.join("upload space 한글.txt").exists(),
         "Copy ran before approval"
@@ -4184,6 +4320,19 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
         session.wait_for(start, option)?;
     }
     session.wait_for(start, "Local → Remote".as_bytes())?;
+    session.wait_for(start, b"[ Cancel ]")?;
+    ensure!(
+        session.colors_for("Archive:")?.1 == remote_background,
+        "Remote dialogs do not share a consistent palette"
+    );
+    ensure!(
+        session.colors_for("[ Cancel ]")? == remote_focus,
+        "Rsync's default Cancel lacks the remote focus styling"
+    );
+    ensure!(
+        session.colors_for("[x] -a")?.0 != session.colors_for("Archive:")?.0,
+        "Rsync checkbox lacks an accent color"
+    );
     let start = session.output.len();
     session.terminal.write_all(b"\r")?; // Cancel is the initial choice.
     session.wait_for(start, b"[NORMAL]")?;
@@ -4364,7 +4513,11 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
         format!("Path {host}:{}  ", browse.display()).as_bytes(),
     )?;
     let start = session.output.len();
-    session.terminal.write_all(b"/many\r\r")?;
+    session.terminal.write_all(b"/many\r\rq")?;
+    session.wait_for(start, b"Close remote?")?;
+    session.terminal.write_all(b"\r")?; // Default No must work even while a listing is pending.
+    // Navigation completion can replace the cancellation toast; the completed
+    // remote listing is independent proof that No kept the connection open.
     session.wait_for(start, b"LIMIT 5000")?;
     let start = session.output.len();
     session
@@ -4386,6 +4539,80 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     let start = session.output.len();
     session.terminal.write_all(b"s")?;
     session.wait_for(start, b"SFTP disconnected")?;
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(format!("s{host} '{}'\r", remote.display()).as_bytes())?;
+    session.wait_for(start, b"keep-remote.txt")?;
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(b"\t/keep.txt\r /keep.txt\r\t/keep-remote.txt\r /keep-remote.txt\r")?;
+    session.wait_for(start, b"1 marked")?;
+    for (index, open) in [b"q".as_slice(), b":q\r", b"\tq", b":q\r"]
+        .into_iter()
+        .enumerate()
+    {
+        let start = session.output.len();
+        session.terminal.write_all(open)?;
+        session.wait_for(start, b"Close remote?")?;
+        session.wait_for(start, b"[ No ]")?;
+        ensure!(
+            session.colors_for("[ No ]")? == remote_focus,
+            "Close-remote confirmation lacks default No styling"
+        );
+        let start = session.output.len();
+        session
+            .terminal
+            .write_all(if index % 2 == 0 { b"\r" } else { b"\x1b" })?;
+        session.wait_for(start, b"Remote close cancelled")?;
+        ensure!(
+            session.child.try_wait()?.is_none(),
+            "Cancelled remote close exited vimdir"
+        );
+        ensure!(
+            session
+                .screen
+                .screen()
+                .contents()
+                .matches("1 marked")
+                .count()
+                == 3,
+            "Cancelled remote close lost pane marks"
+        );
+        let expected = if index < 2 {
+            remote.join("keep-remote.txt")
+        } else {
+            local.join("keep.txt")
+        };
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[20~")?;
+        session.wait_for(start, b"File information")?;
+        session.wait_for(start, expected.to_string_lossy().as_bytes())?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+    }
+    // Confirm q from local focus, then :q from remote focus. Both keep vimdir open.
+    let start = session.output.len();
+    session.terminal.write_all(b"qy\r")?;
+    session.wait_for(start, b"SFTP disconnected")?;
+    ensure!(
+        session.screen.screen().contents().contains("1 marked"),
+        "Remote close discarded local marks"
+    );
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(format!("s{host} '{}'\r", remote.display()).as_bytes())?;
+    session.wait_for(start, b"keep-remote.txt")?;
+    let start = session.output.len();
+    session.terminal.write_all(b":q\ry\r")?;
+    session.wait_for(start, b"SFTP disconnected")?;
+    ensure!(
+        session.child.try_wait()?.is_none(),
+        "Confirmed :q exited instead of returning locally"
+    );
     let start = session.output.len();
     session
         .terminal
