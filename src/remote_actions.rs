@@ -2,6 +2,13 @@
 use super::*;
 
 impl App {
+    pub(super) fn quit_or_close_remote(&mut self) {
+        if self.peer.is_some() {
+            self.modal = Some(Modal::CloseRemote { confirm: false });
+        } else {
+            self.quit = true;
+        }
+    }
     pub fn connection(&self) -> Result<Arc<Remote>> {
         self.remote
             .clone()

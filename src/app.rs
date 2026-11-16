@@ -117,6 +117,9 @@ enum MoveAuthorization {
 }
 
 pub enum Modal {
+    CloseRemote {
+        confirm: bool,
+    },
     Transfer(Transfer),
     Sync(SyncDialog),
     Compress(Compression),
@@ -1083,7 +1086,7 @@ eval "$vimdir_shell_command""#;
             6 => self.input(Action::Goto),
             7 => self.input(Action::Shell),
             8 => self.view("vimdir help".into(), ui::HELP.into()),
-            9 => self.quit = true,
+            9 => self.quit_or_close_remote(),
             10 => self.open_tree()?,
             _ => unreachable!(),
         }
@@ -1193,7 +1196,10 @@ eval "$vimdir_shell_command""#;
             Some(Modal::Tree { tree, .. }) if tree.searching() => "TREE SEARCH",
             Some(Modal::Tree { .. }) => "TREE",
             Some(
-                Modal::Delete { .. } | Modal::CrossFilesystemMove { .. } | Modal::Extract { .. },
+                Modal::Delete { .. }
+                | Modal::CrossFilesystemMove { .. }
+                | Modal::Extract { .. }
+                | Modal::CloseRemote { .. },
             ) => "CONFIRM",
             Some(Modal::View { .. }) => "VIEW",
             Some(Modal::Menu { .. }) => "MENU",
@@ -1238,7 +1244,7 @@ eval "$vimdir_shell_command""#;
                 Ok(())
             }
             "q" if argument.is_empty() => {
-                self.quit = true;
+                self.quit_or_close_remote();
                 Ok(())
             }
             "q" => bail!(":q does not accept arguments"),
@@ -1296,6 +1302,10 @@ eval "$vimdir_shell_command""#;
             return Ok(());
         }
         if self.peer.is_some() && self.modal.is_none() {
+            if key.code == K::Char('q') && !key.modifiers.intersects(M::CONTROL | M::ALT) {
+                self.quit_or_close_remote();
+                return Ok(());
+            }
             if key.code == K::Tab {
                 let mut peer = self.peer.take().unwrap();
                 std::mem::swap(self, &mut peer);
@@ -1332,7 +1342,9 @@ eval "$vimdir_shell_command""#;
         if self.busy()
             && !matches!(
                 self.modal,
-                Some(Modal::Search { .. }) | Some(Modal::DirectoryPicker(_))
+                Some(Modal::Search { .. })
+                    | Some(Modal::DirectoryPicker(_))
+                    | Some(Modal::CloseRemote { .. })
             )
         {
             match key.code {
@@ -1355,6 +1367,20 @@ eval "$vimdir_shell_command""#;
         }
         if let Some(modal) = self.modal.take() {
             match modal {
+                Modal::CloseRemote { mut confirm } => {
+                    match key.code {
+                        K::Enter if confirm => return self.disconnect_remote(),
+                        K::Enter | K::Esc => {
+                            self.status = "Remote close cancelled".into();
+                            return Ok(());
+                        }
+                        K::Char('y' | 'Y') => confirm = true,
+                        K::Char('n' | 'N') => confirm = false,
+                        K::Left | K::Right | K::Tab | K::BackTab => confirm = !confirm,
+                        _ => {}
+                    }
+                    self.modal = Some(Modal::CloseRemote { confirm });
+                }
                 Modal::Transfer(mut transfer) => {
                     match key.code {
                         K::Esc => {
@@ -1899,7 +1925,7 @@ eval "$vimdir_shell_command""#;
             K::Char('x') => self.confirm_extract()?,
             K::Char('d') => self.confirm_delete(DeleteAction::Trash)?,
             K::Char('D') => self.confirm_delete(DeleteAction::Permanent)?,
-            K::Char('q') => self.quit = true,
+            K::Char('q') => self.quit_or_close_remote(),
             K::Char('v') => {
                 if self.visual.is_some() {
                     self.visual = None;
@@ -1910,7 +1936,7 @@ eval "$vimdir_shell_command""#;
                     });
                 }
             }
-            K::Enter | K::Tab => {
+            K::Enter => {
                 if let Some(entry) = self.entries.get(self.cursor) {
                     if entry.directory {
                         self.navigate(entry.path.clone())?;

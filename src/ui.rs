@@ -12,6 +12,8 @@ use ratatui::{
 const BLUE: Color = Color::Rgb(0, 0, 128);
 const CYAN: Color = Color::Rgb(0, 170, 170);
 const WHITE: Color = Color::Rgb(220, 220, 220);
+const REMOTE_BACKGROUND: Color = Color::Rgb(48, 24, 64);
+const REMOTE_ACCENT: Color = Color::Rgb(255, 200, 110);
 
 pub const MENU: &[&str] = &[
     "Copy                     c",
@@ -31,7 +33,7 @@ pub const HELP: &str = "vimdir · Modal Rust edition
 
 NORMAL / VISUAL
   hjkl / arrows       Move cursor (h/l move between file columns)
-  Enter / Tab         Enter directory or view file
+  Enter               Enter directory or view file
   Backspace           Parent directory
   ~ / |, \\            Home, root directory
   gg / G              First / last entry
@@ -64,7 +66,8 @@ FILES AND COMMANDS
   F12                 Command menu
   !                   Run shell command; final cwd returns to vimdir
   :                   vimdir commands: cd [PATH], mkdir NAME, q
-  q / Ctrl+Q / Alt+X  Exit to shell in this directory*
+  q / :q              Close remote if connected; otherwise exit to shell*
+  Ctrl+Q / Alt+X      Exit vimdir to the local directory*
   Ctrl+Z              Suspend; use shell fg to resume
   . / Ctrl+H / Alt+Z  Toggle hidden files
   Alt+1/2/6           Local column count; disabled in SFTP mode
@@ -148,6 +151,21 @@ fn bar() -> Style {
     Style::default().fg(Color::Black).bg(CYAN)
 }
 
+fn remote_base() -> Style {
+    Style::default().fg(WHITE).bg(REMOTE_BACKGROUND)
+}
+
+fn remote_accent() -> Style {
+    remote_base().fg(REMOTE_ACCENT).add_modifier(Modifier::BOLD)
+}
+
+fn remote_focus() -> Style {
+    Style::default()
+        .fg(REMOTE_BACKGROUND)
+        .bg(REMOTE_ACCENT)
+        .add_modifier(Modifier::BOLD)
+}
+
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     frame.render_widget(Block::default().style(base()), area);
@@ -169,8 +187,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     .split(area);
     frame.render_widget(
         Paragraph::new(format!(
-            " vimdir  [{}]   F1 Help   / Search   : Commands   ! Shell   q Exit",
-            app.mode_label()
+            " vimdir  [{}]   F1 Help   / Search   : Commands   ! Shell   q {}",
+            app.mode_label(),
+            if app.peer.is_some() {
+                "Close remote"
+            } else {
+                "Exit"
+            },
         ))
         .style(bar().add_modifier(Modifier::BOLD)),
         parts[0],
@@ -277,6 +300,62 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .unwrap_or_default();
     if let Some(modal) = &mut app.modal {
         match modal {
+            Modal::CloseRemote { confirm } => {
+                let popup = centered(area, area.width.saturating_sub(4).min(76), 8);
+                frame.render_widget(Clear, popup);
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Double)
+                    .title(" Close remote? ")
+                    .style(remote_base())
+                    .border_style(remote_accent());
+                let inner = block.inner(popup);
+                frame.render_widget(block, popup);
+                let rows = Layout::vertical([
+                    Constraint::Length(1),
+                    Constraint::Length(2),
+                    Constraint::Length(1),
+                    Constraint::Length(1),
+                ])
+                .split(inner);
+                frame.render_widget(
+                    Paragraph::new(format!("Close remote connection to {remote_host}?"))
+                        .style(remote_accent()),
+                    rows[0],
+                );
+                frame.render_widget(
+                    Paragraph::new("Return to local browsing. Local cursor and marks are kept.")
+                        .style(remote_base())
+                        .wrap(ratatui::widgets::Wrap { trim: false }),
+                    rows[1],
+                );
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled(
+                            " [ Yes ] ",
+                            if *confirm {
+                                remote_focus()
+                            } else {
+                                remote_base()
+                            },
+                        ),
+                        Span::styled(
+                            " [ No ] ",
+                            if *confirm {
+                                remote_base()
+                            } else {
+                                remote_focus()
+                            },
+                        ),
+                    ])),
+                    rows[2],
+                );
+                frame.render_widget(
+                    Paragraph::new("Y/N or ←→/Tab: choose · Enter: accept · Esc: cancel")
+                        .style(remote_accent()),
+                    rows[3],
+                );
+            }
             Modal::Transfer(transfer) => draw_transfer(frame, area, transfer, &remote_host),
             Modal::Sync(dialog) => draw_sync(frame, area, dialog, &remote_host),
             Modal::Compress(dialog) => draw_compression(frame, area, dialog),
@@ -1102,7 +1181,8 @@ fn draw_transfer(frame: &mut Frame, area: Rect, transfer: &Transfer, host: &str)
         .borders(Borders::ALL)
         .border_type(BorderType::Double)
         .title(" Copy confirmation ")
-        .style(base());
+        .style(remote_base())
+        .border_style(remote_accent());
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     let direction = if transfer.direction == Direction::Upload {
@@ -1140,14 +1220,6 @@ fn draw_transfer(frame: &mut Frame, area: Rect, transfer: &Transfer, host: &str)
         names,
         format!("Destination: {destination}"),
         "Existing entries will be refused.".into(),
-        format!(
-            "{}   Y/N then Enter · Esc cancels",
-            if transfer.confirm {
-                "[ Yes ]   No"
-            } else {
-                "  Yes   [ No ]"
-            }
-        ),
     ]
     .into_iter()
     .enumerate()
@@ -1155,10 +1227,36 @@ fn draw_transfer(frame: &mut Frame, area: Rect, transfer: &Transfer, host: &str)
         frame.render_widget(
             Paragraph::new(text)
                 .wrap(ratatui::widgets::Wrap { trim: false })
-                .style(base()),
+                .style(if row == 0 || row == 3 {
+                    remote_accent()
+                } else {
+                    remote_base()
+                }),
             rows[row],
         );
     }
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                " [ Yes ] ",
+                if transfer.confirm {
+                    remote_focus()
+                } else {
+                    remote_base()
+                },
+            ),
+            Span::styled(
+                " [ No ] ",
+                if transfer.confirm {
+                    remote_base()
+                } else {
+                    remote_focus()
+                },
+            ),
+            Span::styled("  Y/N then Enter · Esc cancels", remote_accent()),
+        ])),
+        rows[5],
+    );
 }
 
 fn draw_sync(frame: &mut Frame, area: Rect, dialog: &SyncDialog, host: &str) {
@@ -1172,7 +1270,8 @@ fn draw_sync(frame: &mut Frame, area: Rect, dialog: &SyncDialog, host: &str) {
         .borders(Borders::ALL)
         .border_type(BorderType::Double)
         .title(" Rsync directory contents ")
-        .style(base());
+        .style(remote_base())
+        .border_style(remote_accent());
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     let direction = if dialog.direction == Direction::Upload {
@@ -1212,8 +1311,34 @@ fn draw_sync(frame: &mut Frame, area: Rect, dialog: &SyncDialog, host: &str) {
             break;
         }
         let selected = index >= 2 && index == dialog.cursor + 2;
+        let style = if selected {
+            remote_focus()
+        } else if index < 3 || (7..=9).contains(&index) || index == 11 {
+            remote_accent()
+        } else if index == 6 && dialog.delete {
+            remote_base()
+                .fg(Color::LightRed)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            remote_base()
+        };
+        let content = if !selected && (3..=6).contains(&index) {
+            Line::from(vec![
+                Span::styled(
+                    &line[..3],
+                    if index == 6 && dialog.delete {
+                        style
+                    } else {
+                        remote_accent()
+                    },
+                ),
+                Span::styled(&line[3..], style),
+            ])
+        } else {
+            Line::styled(line.as_str(), style)
+        };
         frame.render_widget(
-            Paragraph::new(line.as_str()).style(if selected { bar() } else { base() }),
+            Paragraph::new(content).style(style),
             Rect::new(inner.x, y, inner.width, 1),
         );
     }
