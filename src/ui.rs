@@ -140,7 +140,8 @@ SFTP
   Preview             rsync dry run; Enter returns to the unchanged dialog
   Transfer            Byte progress; Esc cancels; partial work can remain
   SSH                 Uses OpenSSH config, keys, agent, host aliases and jump hosts
-  Remote limitations  View/edit, shell, Ark, MCD and the command menu are local only
+  Remote preview      F3 / Enter: files < 10 MB; gzip needed locally and remotely
+  Remote limitations  Edit, shell, Ark, MCD and the command menu are local only
 
 FTP and DOS execution are not implemented. F11 has no binding.";
 

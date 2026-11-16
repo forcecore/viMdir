@@ -3,7 +3,10 @@ use crate::{
     config::Config,
     files::{self, Entry, Sort},
     listing::{Reader, Request},
-    remote::{Direction, Job as RemoteJob, Progress, Remote, SyncDialog, SyncRun, Task, Transfer},
+    preview::{self, Prepared},
+    remote::{
+        Direction, Job as RemoteJob, Outcome, Progress, Remote, SyncDialog, SyncRun, Task, Transfer,
+    },
     tree::{Command as TreeCommand, Tree},
     ui,
 };
@@ -183,6 +186,7 @@ pub struct App {
     pub remote: Option<Arc<crate::remote::Remote>>,
     pub peer: Option<Box<App>>,
     pub job: Option<RemoteJob>,
+    ready_preview: Option<Prepared>,
     previous_columns: usize,
     pub cwd: PathBuf,
     pub entries: Vec<Entry>,
@@ -217,6 +221,7 @@ impl App {
             remote: None,
             peer: None,
             job: None,
+            ready_preview: None,
             previous_columns: 2,
             cwd,
             entries: Vec::new(),
@@ -338,22 +343,47 @@ impl App {
         }
         if let Some((result, cancelled)) = completion {
             self.job = None;
-            self.refresh()?;
-            if let Some(peer) = &mut self.peer {
-                peer.refresh()?;
-            }
             match result {
-                Ok(()) => self.status = "Remote operation complete".into(),
+                Ok(Outcome::Preview(prepared)) if cancelled => {
+                    prepared.remove()?;
+                    self.status = "Remote preview cancelled".into();
+                }
+                Ok(Outcome::Preview(prepared)) => {
+                    self.ready_preview = Some(prepared);
+                    self.status = "Remote preview ready".into();
+                }
+                Ok(Outcome::Changed) => {
+                    self.refresh()?;
+                    if let Some(peer) = &mut self.peer {
+                        peer.refresh()?;
+                    }
+                    self.status = "Remote operation complete".into();
+                }
                 Err(error) => {
                     files::trace(
                         &format!("[VIMDIR-10] Remote operation failed: {error:#}"),
                         &self.cwd,
                     )?;
                     if cancelled {
+                        self.refresh()?;
+                        if let Some(peer) = &mut self.peer {
+                            peer.refresh()?;
+                        }
                         self.status =
                             "Remote operation cancelled; partial work may remain (see log)".into();
+                    } else if error.downcast_ref::<preview::TooLarge>().is_some() {
+                        self.preview_warning(&error)?;
                     } else {
-                        self.view("Remote operation failed".into(), format!("[VIMDIR-10] {error:#}\n\nPartial work may remain; sources are preserved on copy failures.\n\nLog: {}\n\nEsc to return", self.log_path.display()));
+                        self.refresh()?;
+                        if let Some(peer) = &mut self.peer {
+                            peer.refresh()?;
+                        }
+                        let causes = error
+                            .chain()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        self.view("Remote operation failed".into(), format!("[VIMDIR-10]\n\n{causes}\n\nPartial work may remain; sources are preserved on copy failures.\n\nLog: {}\n\nEsc to return", self.log_path.display()));
                     }
                 }
             }
@@ -759,18 +789,55 @@ impl App {
     }
 
     fn viewer(&mut self, terminal: &mut Screen) -> Result<()> {
-        if self.remote.is_some() {
-            bail!("Remote viewers are not implemented; copy the file locally to view it");
-        }
         let Some(entry) = self.entries.get(self.cursor) else {
             return Ok(());
         };
         let path = entry.path.clone();
-        files::trace("READ external pager", &path)?;
-        if !fs::metadata(&path)?.is_file() {
+        if self.remote.is_some() {
+            if entry.directory || entry.parent {
+                bail!("Select a regular remote file to preview");
+            }
+            if let Err(error) = preview::check_size(entry.size_bytes) {
+                return self.preview_warning(&error);
+            }
+            return self.start_remote_job("Downloading remote preview (gzip)", Task::Preview(path));
+        }
+        self.view_file(terminal, &path)
+    }
+
+    fn preview_warning(&mut self, error: &anyhow::Error) -> Result<()> {
+        files::trace(
+            &format!("[VIMDIR-11] Remote preview refused: {error:#}"),
+            &self.cwd,
+        )?;
+        self.view(
+            "Remote preview refused".into(),
+            format!(
+                "Warning: {error:#}\n\nCopy the file locally to view it instead.\n\nEsc to return"
+            ),
+        );
+        Ok(())
+    }
+
+    fn open_prepared_preview(&mut self, terminal: &mut Screen) -> Result<()> {
+        let prepared = self
+            .ready_preview
+            .take()
+            .context("Remote preview missing")?;
+        let result = self.view_file(terminal, &prepared.path);
+        prepared.remove().with_context(|| match &result {
+            Ok(()) => "Preview finished but temporary-file cleanup failed".into(),
+            Err(error) => format!("Viewer failed: {error:#}; temporary-file cleanup also failed"),
+        })?;
+        result
+    }
+
+    fn view_file(&mut self, terminal: &mut Screen, path: &Path) -> Result<()> {
+        files::trace("READ external pager", path)?;
+        if !fs::metadata(path)?.is_file() {
             bail!("Select a regular file to view");
         }
-        let (mut command, kind) = if let Some(command) = self.config.viewer_for(&path) {
+        let (mut command, kind) = if let Some(command) = self.config.viewer_for(path) {
             (command, "Viewer")
         } else {
             let pager = match std::env::var("PAGER") {
@@ -784,7 +851,7 @@ impl App {
                 .filter(|(program, _)| !program.is_empty())
                 .context("PAGER must name a program, for example less or less -R")?;
             let mut command = Command::new(program);
-            command.args(args).arg(&path);
+            command.args(args).arg(path);
             (command, "Pager")
         };
         let program = command.get_program().to_os_string();
@@ -803,7 +870,7 @@ impl App {
             // less uses status 1 both for declining its binary-file question and
             // for read errors. Report the ambiguity; never claim it was cancelled.
             self.status = "less: file declined or could not be viewed (status 1)".into();
-            files::trace(&format!("[VIMDIR-7] {}", self.status), &path)?;
+            files::trace(&format!("[VIMDIR-7] {}", self.status), path)?;
             return Ok(());
         }
         bail!("{kind} {program:?} exited with {status}")
@@ -2287,13 +2354,18 @@ pub fn run() -> Result<()> {
     while !app.quit {
         app.poll_listing()?;
         terminal.draw(|frame| ui::draw(frame, &mut app))?;
-        if !event::poll(Duration::from_millis(50))? {
-            continue;
-        }
-        let Event::Key(key) = event::read()? else {
-            continue;
+        let result = if app.ready_preview.is_some() {
+            app.open_prepared_preview(&mut terminal)
+        } else {
+            if !event::poll(Duration::from_millis(50))? {
+                continue;
+            }
+            let Event::Key(key) = event::read()? else {
+                continue;
+            };
+            app.key(key, &mut terminal)
         };
-        let Err(err) = app.key(key, &mut terminal) else {
+        let Err(err) = result else {
             continue;
         };
         app.status = format!("[VIMDIR-1] Operation failed: {err:#}");

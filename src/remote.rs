@@ -1,5 +1,6 @@
 //! OpenSSH owns authentication; this module owns SFTP protocol and transfer jobs.
 use crate::files::{self, ENTRY_LIMIT, Entry, Listing, Sort};
+use crate::preview::{self, Prepared};
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, future::BoxFuture};
 use openssh_sftp_client::{Sftp, SftpOptions};
@@ -7,7 +8,7 @@ use std::{
     fs,
     io::{Read, Write},
     os::unix::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         fs::{DirBuilderExt, symlink},
     },
     path::{Path, PathBuf},
@@ -64,6 +65,7 @@ pub struct SyncDialog {
 }
 
 pub enum Task {
+    Preview(PathBuf),
     Copy(Transfer),
     Rename(Vec<(PathBuf, PathBuf)>),
     Move {
@@ -76,7 +78,12 @@ pub enum Task {
 
 pub enum Progress {
     Item(PathBuf),
-    Done(Result<()>),
+    Done(Result<Outcome>),
+}
+
+pub enum Outcome {
+    Changed,
+    Preview(Prepared),
 }
 
 pub struct Job {
@@ -321,6 +328,10 @@ impl Remote {
             let result = remote.runtime.block_on(async {
                 let operation = async {
                     match task {
+                        Task::Preview(path) => {
+                            reporter.item(path.clone())?;
+                            return remote.preview(&path, &reporter.bytes).await.map(Outcome::Preview);
+                        }
                         Task::Copy(transfer) => {
                             for path in transfer.paths {
                                 let destination = transfer.destination.join(path.file_name().context("Missing source filename")?);
@@ -354,7 +365,7 @@ impl Remote {
                             for path in paths { remote.remove_one(&path, &reporter, 0).await?; }
                         }
                     }
-                    Ok::<_, anyhow::Error>(())
+                    Ok::<_, anyhow::Error>(Outcome::Changed)
                 };
                 tokio::pin!(operation);
                 loop {
@@ -379,6 +390,30 @@ impl Remote {
 
     fn trace(&self, action: &str, path: &Path) -> Result<()> {
         files::trace(&format!("{action} {}", self.host), path)
+    }
+
+    async fn preview(&self, path: &Path, progress: &AtomicU64) -> Result<Prepared> {
+        self.trace("READ remote preview metadata", path)?;
+        let metadata = self.sftp.fs().metadata(path).await?;
+        ensure!(
+            metadata.file_type().is_some_and(|kind| kind.is_file()),
+            "Select a regular remote file to preview"
+        );
+        preview::check_size(
+            metadata
+                .len()
+                .context("Remote server did not provide file size; preview refused")?,
+        )?;
+        self.trace("READ gzip remote preview source", path)?;
+        let mut remote_command = b"gzip -c -- ".to_vec();
+        remote_command.extend_from_slice(&shlex::bytes::try_quote(path.as_os_str().as_bytes())?);
+        let mut command = tokio::process::Command::new("ssh");
+        command
+            .args(["-T", "-o", "BatchMode=yes", "-S"])
+            .arg(&self.control)
+            .args(["--", &self.host])
+            .arg(std::ffi::OsString::from_vec(remote_command));
+        preview::download(&mut command, path, progress).await
     }
 
     fn copy_one<'a>(
