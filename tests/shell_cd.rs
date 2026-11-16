@@ -97,6 +97,7 @@ exit "$vimdir_result""#,
             .arg(root)
             .arg(marker)
             .env_remove("PAGER")
+            .env_remove("XDG_CONFIG_HOME")
             .envs(environment.iter().copied())
             .env("TERM", "xterm-256color")
             .env("SHELL", shell)
@@ -2608,6 +2609,223 @@ fn real_less_binary_prompt_explains_choices_and_default() -> Result<()> {
         Ok(())
     })();
     eprintln!("Removing real less prompt fixtures {}", root.display());
+    fs::remove_dir_all(&root)?;
+    result
+}
+
+#[test]
+fn configured_extension_viewers_receive_literal_arguments_and_unmatched_files_use_pager()
+-> Result<()> {
+    use std::os::unix::{ffi::OsStringExt, fs::PermissionsExt};
+    let fixture = std::env::temp_dir().join(format!(
+        "vd-config-viewer-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing configured viewer fixtures {}", fixture.display());
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let program = fixture.join("viewer tool");
+        eprintln!("Writing viewer executable {}", program.display());
+        fs::write(
+            &program,
+            r#"#!/bin/sh
+set -eu
+printf '%s\0' "$@" > "$VIEWER_RECORD/args"
+pwd -L > "$VIEWER_RECORD/cwd"
+for value do
+    if [ -f "$value" ]; then cat -- "$value" > "$VIEWER_RECORD/payload"; fi
+done
+printf 'VIEWER_RUNNING\n'
+IFS= read -r response
+"#,
+        )?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        let search_path = std::env::var_os("PATH").context("PATH missing")?;
+        let cases: [(&str, std::ffi::OsString, &str); 7] = [
+            ("pdf", "file ' $(touch PWNED).PDF".into(), "PDF"),
+            ("compound", "file.TAR.GZ".into(), "TAR"),
+            ("short", "file.Gz".into(), "GZ"),
+            ("fallback", "file.pdf.bak".into(), "PAGER"),
+            ("no extension", "file".into(), "PAGER"),
+            (
+                "non utf8",
+                std::ffi::OsString::from_vec(b"file-\xff.pDf".to_vec()),
+                "PDF",
+            ),
+            ("xdg", "file.Pdf".into(), "PDF"),
+        ];
+        for (case, filename, expected_tag) in cases {
+            let root = fixture.join(case);
+            let home_config = root.join("home/.config/vimdir/config.yaml");
+            let xdg = root.join("xdg");
+            let config = if case == "xdg" {
+                xdg.join("vimdir/config.yaml")
+            } else {
+                home_config.clone()
+            };
+            fs::create_dir_all(config.parent().unwrap())?;
+            let source = root.join(filename);
+            let marker = fixture.join(format!("{case}-cwd"));
+            fs::write(&source, b"original payload")?;
+            eprintln!("Writing viewer configuration {}", config.display());
+            fs::write(
+                &config,
+                format!(
+                    "viewers:\n  pdf:\n    command: [\"{}\", PDF, '$path', '$HOME']\n  gz:\n    command: [\"{}\", GZ, '$path', '$HOME']\n  tar.gz:\n    command: [\"{}\", TAR, '$path', '$HOME']\n",
+                    program.display(),
+                    program.display(),
+                    program.display()
+                ),
+            )?;
+            if case == "xdg" {
+                fs::create_dir_all(home_config.parent().unwrap())?;
+                eprintln!(
+                    "Writing negative control configuration {}",
+                    home_config.display()
+                );
+                fs::write(
+                    &home_config,
+                    "viewers: {pdf: {command: [must-not-run, '$path']}}",
+                )?;
+            }
+            let pager = format!("'{}' PAGER", program.display());
+            let mut environment = vec![
+                ("PAGER", std::ffi::OsStr::new(&pager)),
+                ("VIEWER_RECORD", root.as_os_str()),
+            ];
+            if case == "xdg" {
+                environment.push(("XDG_CONFIG_HOME", xdg.as_os_str()));
+            }
+            let mut session =
+                Session::launch_with_env("/bin/bash", &root, &marker, &search_path, &environment)?;
+            session.terminal.write_all(b"G")?; // sole regular file; directories sort first
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1bOR")?;
+            session.wait_for(start, b"VIEWER_RUNNING")?;
+            eprintln!("Reading viewer arguments and payload in {}", root.display());
+            let args = fs::read(root.join("args"))?;
+            let args: Vec<_> = args
+                .split(|b| *b == 0)
+                .filter(|arg| !arg.is_empty())
+                .collect();
+            let mut expected = vec![
+                expected_tag.as_bytes(),
+                source.as_os_str().as_encoded_bytes(),
+            ];
+            if expected_tag != "PAGER" {
+                expected.push(b"$HOME");
+            }
+            ensure!(
+                args == expected,
+                "Wrong viewer or arguments for {case}: {args:?}"
+            );
+            ensure!(
+                fs::read(root.join("payload"))? == b"original payload",
+                "Viewer received the wrong file"
+            );
+            // Config is a session snapshot: changing the file cannot alter this invocation.
+            if case == "pdf" {
+                eprintln!("Rewriting configuration {}", config.display());
+                fs::write(
+                    &config,
+                    "viewers: {pdf: {command: [must-not-run, '$path']}}",
+                )?;
+            }
+            let start = session.output.len();
+            session.terminal.write_all(b"quit\r")?;
+            session.wait_for(start, b"F12Menu")?;
+            if case == "pdf" {
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1bOR")?;
+                session.wait_for(start, b"VIEWER_RUNNING")?;
+                let start = session.output.len();
+                session.terminal.write_all(b"quit\r")?;
+                session.wait_for(start, b"F12Menu")?;
+            }
+            session.finish()?;
+            eprintln!(
+                "Reading source and shell cwd {} {}",
+                source.display(),
+                marker.display()
+            );
+            ensure!(
+                fs::read(&source)? == b"original payload" && !root.join("PWNED").exists(),
+                "Viewer modified data or evaluated the filename"
+            );
+            ensure!(
+                fs::read(&marker)? == format!("{}\n", root.display()).as_bytes(),
+                "Viewer changed browser cwd"
+            );
+        }
+        Ok(())
+    })();
+    eprintln!("Removing configured viewer fixtures {}", fixture.display());
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
+fn missing_configured_viewer_does_not_silently_use_the_pager() -> Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "vd-viewer-missing-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    let config = root.join("home/.config/vimdir/config.yaml");
+    eprintln!(
+        "Writing missing-viewer fixtures and configuration {}",
+        config.display()
+    );
+    fs::create_dir_all(config.parent().unwrap())?;
+    let result = (|| -> Result<()> {
+        fs::write(
+            &config,
+            "viewers: {pdf: {command: [missing-vimdir-configured-viewer, '$path']}}",
+        )?;
+        let source = root.join("document.PDF");
+        fs::write(&source, b"original data")?;
+        let marker = root.join("cwd");
+        let search_path = std::env::var_os("PATH").context("PATH missing")?;
+        let mut session = Session::launch_with_env(
+            "/bin/bash",
+            &root,
+            &marker,
+            &search_path,
+            &[(
+                "PAGER",
+                std::ffi::OsStr::new("missing-fallback-must-not-run"),
+            )],
+        )?;
+        session.terminal.write_all(b"G")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1bOR")?;
+        session.wait_for(start, b"Operation failed")?;
+        session.wait_for(start, b"missing-vimdir-configured-viewer")?;
+        ensure!(
+            !session
+                .screen
+                .screen()
+                .contents()
+                .contains("missing-fallback-must-not-run"),
+            "Missing association fell through to pager"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.rename_current("renamed.PDF")?;
+        session.finish()?;
+        eprintln!(
+            "Reading renamed source {}",
+            root.join("renamed.PDF").display()
+        );
+        ensure!(
+            fs::read(root.join("renamed.PDF"))? == b"original data",
+            "Viewer failure damaged file or cursor"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing missing-viewer fixtures {}", root.display());
     fs::remove_dir_all(&root)?;
     result
 }

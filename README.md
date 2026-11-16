@@ -46,7 +46,7 @@ Start a new shell or run `unset -f mdir` to remove the old shell function.
 
 ## External programs
 
-The Rust build needs no GIO, pager, or archive system libraries. These programs
+The Rust build uses a Rust YAML parser and needs no GIO, pager, or archive system libraries. These programs
 are invoked at runtime for the corresponding actions:
 
 | Action | Required executable |
@@ -85,6 +85,51 @@ Less returns status 1 both when a binary file is declined and for some read
 errors. Vimdir reports this in its status bar instead of opening a failure dialog;
 it does not assume which happened. Missing executables and other failure statuses
 still show an error dialog.
+
+## Viewers by extension
+
+Create `~/.config/vimdir/config.yaml` to associate filename extensions with viewer
+commands. If `XDG_CONFIG_HOME` is set, vimdir uses
+`$XDG_CONFIG_HOME/vimdir/config.yaml` instead. The configuration directory must be
+absolute. A missing file means all files use the existing `$PAGER`/`less` behavior.
+
+```yaml
+viewers:
+  pdf:
+    command: ["zathura", "$path"]
+  md:
+    command: ["less", "-R", "$path"]
+  tar.gz:
+    command: ["/absolute/path/to/your-archive-viewer", "$path"]
+```
+
+[config.example.yaml](config.example.yaml) is a commented starting point. Choose
+programs installed on your system; vimdir neither installs them nor creates your
+personal configuration automatically.
+
+- Matching uses filename extensions only, case-insensitively. `pdf`, `.PDF`, and
+  `Pdf` mean the same extension; defining more than one is an error.
+- Compound extensions are supported: `tar.gz` wins over `gz`. There are no MIME
+  checks or wildcards. A dotfile such as `.pdf` alone has no extension.
+- `command` is a YAML list containing the executable and its arguments. Include
+  `$path` as a **separate argument**, anywhere after the executable. It becomes
+  the original absolute file path, preserving spaces, Unicode, and filename bytes.
+  Do not use embedded forms such as `--file=$path`; use `--file`, `$path` instead.
+- No shell is invoked. Other `$variables`, `~`, pipes, redirects, and substitutions
+  are not expanded. Use an absolute executable path or a program found on `PATH`.
+  An argument containing spaces is one YAML string, not a shell-quoted command.
+- F3, Enter on a file, Alt+V, and menu View share these associations. F4 still
+  uses `$EDITOR`. Unmatched files use `$PAGER`; a missing or failing associated
+  viewer reports its result and never silently falls back to another program.
+- Viewers inherit the browsed directory and terminal. Vimdir returns when the
+  command exits, preserving cursor and marks. Programs that detach control their
+  own window lifetime; use their wait/foreground option if desired.
+
+Configuration is validated once at startup and stays fixed for the session;
+restart vimdir after changes. Unknown fields, duplicate extensions, malformed
+YAML, empty commands, and commands without `$path` are errors naming the config
+file. Viewer program availability is checked when invoked, so associations can
+remain configured on machines without every viewer installed.
 
 ## Modes and keys
 
@@ -400,6 +445,12 @@ metacharacters remain literal; unrelated files are negative controls. Binary-pro
 tests require the real `less` executable on `PATH`; they verify the visible key
 cues, Enter/No declining without an error dialog, Yes opening the file, and a
 plain-text negative control.
+
+Viewer-configuration tests cover case-insensitive and compound extensions,
+`$path` placement, literal arguments, non-UTF-8 filenames, config location and
+precedence, a fixed session snapshot, pager fallback, duplicate/unknown/invalid
+configuration, and a missing viewer without fallback. Config fixtures are
+isolated from the user's `XDG_CONFIG_HOME` and removed afterward.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.

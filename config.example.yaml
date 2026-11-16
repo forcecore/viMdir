@@ -1,0 +1,12 @@
+# Copy to ~/.config/vimdir/config.yaml and choose your installed viewer programs.
+# If XDG_CONFIG_HOME is set, use $XDG_CONFIG_HOME/vimdir/config.yaml instead.
+# Restart vimdir after editing. No config file is required for PAGER-only viewing.
+viewers:
+  pdf:
+    command: ["zathura", "$path"]
+  md:
+    command: ["less", "-R", "$path"]
+  # Optional leading dots and mixed case work too: .PDF, Pdf, and pdf are equivalent.
+  # Compound extensions take priority over shorter ones (tar.gz before gz).
+  # tar.gz:
+  #   command: ["/absolute/path/to/your-archive-viewer", "$path"]
