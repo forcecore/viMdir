@@ -294,8 +294,9 @@ for multiple inputs. Only the last extension is removed: `example.tar.gz`
 suggests `example.tar`; a folder named `project.release` suggests `project`.
 At the filesystem root, the multiple-input fallback is `archive`.
 
-The format field starts focused: choose an extension with **Left/Right or
-Up/Down**, then press **Tab** to edit the name. **Tab / Shift+Tab** changes fields.
+The format field starts focused: choose an extension with **Left/Right**.
+**Up/Down** moves between format, name, and the button row; **Left/Right**
+selects OK/Cancel on that row. **Tab / Shift+Tab** also changes fields.
 **Ctrl+U** clears the name. **Enter** starts compression, except on the Cancel
 button; **Esc** or Enter on Cancel closes the dialog without running Ark.
 `C` remains text in Search/input modes and is disabled in the F9 chooser.

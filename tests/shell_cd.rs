@@ -3401,7 +3401,10 @@ printf 'compressed fixture' > "$archive"
                 "Folder stem suggestion is wrong"
             );
             let start = session.output.len();
-            session.terminal.write_all(b"\t\t\t\r")?;
+            // Format -> Name -> Format -> Name -> OK; arrows choose Cancel/OK/Cancel.
+            session
+                .terminal
+                .write_all(b"\x1b[B\x1b[A\x1b[B\x1b[B\x1b[C\x1b[D\x1b[C\r")?;
             session.wait_for(start, b"Compression cancelled")?;
             ensure!(!root.join("args").exists(), "Cancel button invoked Ark");
             session
@@ -3419,7 +3422,11 @@ printf 'compressed fixture' > "$archive"
             for _ in 0..format_index {
                 session.terminal.write_all(b"\x1b[C")?;
             }
-            session.terminal.write_all(b"\t\x15archive output")?;
+            session.terminal.write_all(if format_index % 2 == 0 {
+                b"\x1b[B\x15archive output"
+            } else {
+                b"\t\x15archive output"
+            })?;
             let destination = root.join(format!("archive output{extension}"));
             session.wait_for(
                 session.output.len().saturating_sub(1),
@@ -3441,7 +3448,11 @@ printf 'compressed fixture' > "$archive"
             );
             fs::remove_file(&destination)?;
             let start = session.output.len();
-            session.terminal.write_all(b"\t\r")?; // Name -> OK -> start
+            session.terminal.write_all(if format_index % 2 == 0 {
+                b"\x1b[B\r"
+            } else {
+                b"\t\r"
+            })?; // Name -> OK -> start
             session.wait_for(start, b"ARK_COMPRESS_RUNNING")?;
             eprintln!(
                 "Reading recorded Ark arguments {}",

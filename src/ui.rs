@@ -1019,7 +1019,7 @@ fn draw_compression(frame: &mut Frame, area: Rect, dialog: &Compression) {
     ]);
     frame.render_widget(Paragraph::new(buttons).style(base()), rows[7]);
     frame.render_widget(
-        Paragraph::new("Tab: field  ←→: format  Ctrl+U: clear  Enter: OK  Esc: cancel")
+        Paragraph::new("↑↓/Tab: field  ←→: format/button  Ctrl+U: clear  Enter: OK  Esc: cancel")
             .style(base().fg(Color::Yellow)),
         rows[8],
     );

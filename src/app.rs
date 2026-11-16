@@ -1209,13 +1209,42 @@ eval "$vimdir_shell_command""#;
                         }
                         K::Tab => dialog.focus = dialog.focus.next(),
                         K::BackTab => dialog.focus = dialog.focus.previous(),
-                        K::Left | K::Up if dialog.focus == CompressionFocus::Format => {
+                        K::Up => {
+                            dialog.focus = match dialog.focus {
+                                CompressionFocus::Format | CompressionFocus::Name => {
+                                    CompressionFocus::Format
+                                }
+                                CompressionFocus::Ok | CompressionFocus::Cancel => {
+                                    CompressionFocus::Name
+                                }
+                            };
+                        }
+                        K::Down => {
+                            dialog.focus = match dialog.focus {
+                                CompressionFocus::Format => CompressionFocus::Name,
+                                CompressionFocus::Name => CompressionFocus::Ok,
+                                CompressionFocus::Ok | CompressionFocus::Cancel => dialog.focus,
+                            };
+                        }
+                        K::Left if dialog.focus == CompressionFocus::Format => {
                             dialog.format = (dialog.format + FORMATS.len() - 1) % FORMATS.len();
                             dialog.error.clear();
                         }
-                        K::Right | K::Down if dialog.focus == CompressionFocus::Format => {
+                        K::Right if dialog.focus == CompressionFocus::Format => {
                             dialog.format = (dialog.format + 1) % FORMATS.len();
                             dialog.error.clear();
+                        }
+                        K::Left | K::Right
+                            if matches!(
+                                dialog.focus,
+                                CompressionFocus::Ok | CompressionFocus::Cancel
+                            ) =>
+                        {
+                            dialog.focus = if key.code == K::Left {
+                                CompressionFocus::Ok
+                            } else {
+                                CompressionFocus::Cancel
+                            };
                         }
                         K::Enter if dialog.focus == CompressionFocus::Cancel => {
                             self.status = "Compression cancelled".into();
