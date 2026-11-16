@@ -1,4 +1,5 @@
 mod app;
+mod compress;
 mod config;
 mod files;
 mod listing;

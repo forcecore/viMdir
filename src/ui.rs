@@ -1,4 +1,5 @@
 use crate::app::{App, DeleteAction, DirectoryPicker, Modal, PickerFocus, TreePurpose};
+use crate::compress::{Compression, FORMATS, Focus as CompressionFocus};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -47,6 +48,7 @@ NORMAL / VISUAL
 
 FILES AND COMMANDS
   c / Insert / Alt+C  Copy current/marked entries
+  C (Shift+C)         Compress current/marked files/folders with Ark
   m / F6 / Alt+M      Move current/marked entries
   r / F2 / Alt+R      Rename current entry
   x                   Confirm extraction here with Ark (default No)
@@ -235,6 +237,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(Paragraph::new(Line::from(spans)).style(bar()), parts[5]);
     if let Some(modal) = &mut app.modal {
         match modal {
+            Modal::Compress(dialog) => draw_compression(frame, area, dialog),
             Modal::Extract { targets, confirm } => {
                 let height = (targets.len().min(8) as u16 + 8).min(area.height.saturating_sub(2));
                 let popup = centered(area, area.width.saturating_sub(4).min(90), height);
@@ -898,4 +901,126 @@ fn draw_directory_picker(frame: &mut Frame, picker: &mut DirectoryPicker) {
         ),
     ]);
     frame.render_widget(Paragraph::new(buttons).style(base()), sections[3]);
+}
+
+fn draw_compression(frame: &mut Frame, area: Rect, dialog: &Compression) {
+    let popup = centered(
+        area,
+        area.width.saturating_sub(4).min(100),
+        12.min(area.height.saturating_sub(2)),
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .title(" Compress files/folders ")
+        .style(base());
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+    frame.render_widget(
+        Paragraph::new(format!(
+            "Input: {} {}",
+            dialog.targets.len(),
+            if dialog.targets.len() == 1 {
+                "file/folder"
+            } else {
+                "files/folders"
+            }
+        ))
+        .style(base()),
+        rows[0],
+    );
+    let mut formats = vec![Span::raw("Format: ")];
+    formats.extend(FORMATS.iter().enumerate().map(|(index, extension)| {
+        Span::styled(
+            format!(" {extension} "),
+            if index == dialog.format {
+                if dialog.focus == CompressionFocus::Format {
+                    bar().add_modifier(Modifier::BOLD)
+                } else {
+                    base()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+                }
+            } else {
+                base()
+            },
+        )
+    }));
+    frame.render_widget(Paragraph::new(Line::from(formats)).style(base()), rows[1]);
+    frame.render_widget(
+        Paragraph::new("Archive name (without extension):").style(base()),
+        rows[2],
+    );
+    let width = Line::from(dialog.name.as_str()).width();
+    let scroll = width
+        .saturating_sub(inner.width.saturating_sub(1) as usize)
+        .min(u16::MAX as usize) as u16;
+    frame.render_widget(
+        Paragraph::new(dialog.name.as_str())
+            .scroll((0, scroll))
+            .style(if dialog.focus == CompressionFocus::Name {
+                bar()
+            } else {
+                base()
+            }),
+        rows[3],
+    );
+    frame.render_widget(
+        Paragraph::new(format!(
+            "Output folder: {}",
+            dialog.directory.join("").display()
+        ))
+        .style(base()),
+        rows[4],
+    );
+    frame.render_widget(
+        Paragraph::new(format!(
+            "Output file: {}{}",
+            dialog.name, FORMATS[dialog.format]
+        ))
+        .wrap(ratatui::widgets::Wrap { trim: false })
+        .style(base().fg(Color::Yellow)),
+        rows[5],
+    );
+    frame.render_widget(
+        Paragraph::new(dialog.error.as_str()).style(base().fg(Color::Yellow)),
+        rows[6],
+    );
+    let buttons = Line::from(vec![
+        Span::styled(
+            " [ OK ] ",
+            if dialog.focus == CompressionFocus::Ok {
+                bar().add_modifier(Modifier::BOLD)
+            } else {
+                base()
+            },
+        ),
+        Span::styled(
+            " [ Cancel ] ",
+            if dialog.focus == CompressionFocus::Cancel {
+                bar().add_modifier(Modifier::BOLD)
+            } else {
+                base()
+            },
+        ),
+    ]);
+    frame.render_widget(Paragraph::new(buttons).style(base()), rows[7]);
+    frame.render_widget(
+        Paragraph::new("Tab: field  ←→: format  Ctrl+U: clear  Enter: OK  Esc: cancel")
+            .style(base().fg(Color::Yellow)),
+        rows[8],
+    );
 }

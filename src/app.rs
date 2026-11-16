@@ -1,4 +1,5 @@
 use crate::{
+    compress::{Compression, FORMATS, Focus as CompressionFocus, WorkArchive},
     config::Config,
     files::{self, Entry, Sort},
     listing::{Reader, Request},
@@ -111,6 +112,7 @@ enum MoveAuthorization {
 }
 
 pub enum Modal {
+    Compress(Compression),
     Extract {
         targets: Vec<PathBuf>,
         confirm: bool,
@@ -725,28 +727,94 @@ impl App {
         command
             .args(["--batch", "--autodestination", "--autosubfolder"])
             .args(&paths);
-        let status = match self.run_external(
-            terminal,
-            &mut command,
-            ReturnToBrowser::Immediately { intro: None },
-        ) {
-            Ok(status) => status,
-            Err(error)
-                if error
-                    .downcast_ref::<io::Error>()
-                    .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
-            {
-                let message = "[VIMDIR-8] Install ark to use Extract here (x).";
-                files::trace(message, &self.cwd)?;
-                self.view("Ark required".into(), format!("{message}\n\nThe ark executable must be available on PATH.\n\n{error:#}\n\nEsc to return"));
-                return Ok(());
-            }
-            Err(error) => return Err(error).context("Could not run Ark extraction"),
+        let Some(status) = self.run_ark(terminal, &mut command)? else {
+            return Ok(());
         };
         if !status.success() {
             bail!("Ark extraction exited with {status}; partial extracted files may remain");
         }
         self.status = "Ark finished · directory refreshed".into();
+        Ok(())
+    }
+
+    fn open_compression(&mut self) -> Result<()> {
+        self.visual = None;
+        self.modal = Some(Modal::Compress(Compression::new(
+            self.cwd.clone(),
+            self.targets(),
+        )?));
+        Ok(())
+    }
+
+    fn run_ark(
+        &mut self,
+        terminal: &mut Screen,
+        command: &mut Command,
+    ) -> Result<Option<ExitStatus>> {
+        match self.run_external(
+            terminal,
+            command,
+            ReturnToBrowser::Immediately { intro: None },
+        ) {
+            Ok(status) => Ok(Some(status)),
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+            {
+                let message = "[VIMDIR-8] Install ark to use archive extraction or compression.";
+                files::trace(message, &self.cwd)?;
+                self.view("Ark required".into(), format!("{message}\n\nThe ark executable must be available on PATH.\n\n{error:#}\n\nEsc to return"));
+                Ok(None)
+            }
+            Err(error) => Err(error).context("Could not run Ark"),
+        }
+    }
+
+    fn compress_files(
+        &mut self,
+        terminal: &mut Screen,
+        dialog: Compression,
+        destination: PathBuf,
+    ) -> Result<()> {
+        let work = WorkArchive::new(&destination)?;
+        let result = (|| -> Result<bool> {
+            let mut command = Command::new("ark");
+            command.arg("--add-to").arg(&work.path);
+            files::trace("WRITE archive", &work.path)?;
+            for path in &dialog.targets {
+                files::trace("READ compression input", path)?;
+                // Only direct children are offered by the browser. Relative names
+                // keep archive members free of absolute host directory prefixes.
+                let name = path
+                    .strip_prefix(&dialog.directory)
+                    .context("Compression input is outside the browsed directory")?;
+                command.arg(Path::new(".").join(name));
+            }
+            let Some(status) = self.run_ark(terminal, &mut command)? else {
+                return Ok(false);
+            };
+            if !status.success() {
+                bail!("Ark compression exited with {status}");
+            }
+            work.publish(&destination)?;
+            Ok(true)
+        })();
+        if let Err(cleanup_error) = work.remove() {
+            return Err(cleanup_error).context(match &result {
+                Ok(_) => format!(
+                    "Compression output may be at {}; working-folder cleanup failed",
+                    destination.display()
+                ),
+                Err(error) => {
+                    format!("Compression failed: {error:#}; working-folder cleanup also failed")
+                }
+            });
+        }
+        if result? {
+            self.refresh()?;
+            self.status = format!("Created archive: {}", destination.display());
+        }
         Ok(())
     }
 
@@ -1006,6 +1074,7 @@ eval "$vimdir_shell_command""#;
                 "DEST SEARCH"
             }
             Some(Modal::DirectoryPicker(_)) => "DESTINATION",
+            Some(Modal::Compress(_)) => "COMPRESS",
             Some(Modal::Search { .. }) => "SEARCH",
             Some(Modal::Input(input)) => match input.action {
                 Action::Command => "COMMAND",
@@ -1132,6 +1201,54 @@ eval "$vimdir_shell_command""#;
         }
         if let Some(modal) = self.modal.take() {
             match modal {
+                Modal::Compress(mut dialog) => {
+                    match key.code {
+                        K::Esc => {
+                            self.status = "Compression cancelled".into();
+                            return Ok(());
+                        }
+                        K::Tab => dialog.focus = dialog.focus.next(),
+                        K::BackTab => dialog.focus = dialog.focus.previous(),
+                        K::Left | K::Up if dialog.focus == CompressionFocus::Format => {
+                            dialog.format = (dialog.format + FORMATS.len() - 1) % FORMATS.len();
+                            dialog.error.clear();
+                        }
+                        K::Right | K::Down if dialog.focus == CompressionFocus::Format => {
+                            dialog.format = (dialog.format + 1) % FORMATS.len();
+                            dialog.error.clear();
+                        }
+                        K::Enter if dialog.focus == CompressionFocus::Cancel => {
+                            self.status = "Compression cancelled".into();
+                            return Ok(());
+                        }
+                        K::Enter => match dialog.validate_destination() {
+                            Ok(destination) => {
+                                return self.compress_files(terminal, dialog, destination);
+                            }
+                            Err(error) => dialog.error = format!("{error:#}"),
+                        },
+                        K::Backspace if dialog.focus == CompressionFocus::Name => {
+                            dialog.name.pop();
+                            dialog.error.clear();
+                        }
+                        K::Char('u')
+                            if key.modifiers.contains(M::CONTROL)
+                                && dialog.focus == CompressionFocus::Name =>
+                        {
+                            dialog.name.clear();
+                            dialog.error.clear();
+                        }
+                        K::Char(c)
+                            if dialog.focus == CompressionFocus::Name
+                                && !key.modifiers.intersects(M::CONTROL | M::ALT) =>
+                        {
+                            dialog.name.push(c);
+                            dialog.error.clear();
+                        }
+                        _ => {}
+                    }
+                    self.modal = Some(Modal::Compress(dialog));
+                }
                 Modal::Extract {
                     targets,
                     mut confirm,
@@ -1488,6 +1605,7 @@ eval "$vimdir_shell_command""#;
             K::Char('n') => self.find_match(SearchDirection::Forward),
             K::Char('N') => self.find_match(SearchDirection::Backward),
             K::Char('c') => self.input(Action::Copy),
+            K::Char('C') => self.open_compression()?,
             K::Char('m') => self.input(Action::Move),
             K::Char('r') => self.input(Action::Rename),
             K::Char('x') => self.confirm_extract()?,
