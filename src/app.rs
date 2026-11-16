@@ -698,6 +698,45 @@ impl App {
         bail!("{kind} {program:?} exited with {status}")
     }
 
+    fn extract_here(&mut self, terminal: &mut Screen) -> Result<()> {
+        self.visual = None;
+        let paths = self.targets();
+        if paths.is_empty() {
+            bail!("Select an archive file or mark archives to extract");
+        }
+        for path in &paths {
+            files::trace("READ extraction archive", path)?;
+        }
+        files::trace("WRITE extraction destination", &self.cwd)?;
+        let mut command = Command::new("ark");
+        command
+            .args(["--batch", "--autodestination", "--autosubfolder"])
+            .args(&paths);
+        let status = match self.run_external(
+            terminal,
+            &mut command,
+            ReturnToBrowser::Immediately { intro: None },
+        ) {
+            Ok(status) => status,
+            Err(error)
+                if error
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+            {
+                let message = "[VIMDIR-8] Install ark to use Extract here (x).";
+                files::trace(message, &self.cwd)?;
+                self.view("Ark required".into(), format!("{message}\n\nThe ark executable must be available on PATH.\n\n{error:#}\n\nEsc to return"));
+                return Ok(());
+            }
+            Err(error) => return Err(error).context("Could not run Ark extraction"),
+        };
+        if !status.success() {
+            bail!("Ark extraction exited with {status}; partial extracted files may remain");
+        }
+        self.status = "Ark finished · directory refreshed".into();
+        Ok(())
+    }
+
     fn shell_command(&mut self, terminal: &mut Screen, text: &str) -> Result<()> {
         use std::os::unix::{ffi::OsStringExt, fs::OpenOptionsExt};
 
@@ -1418,6 +1457,7 @@ eval "$vimdir_shell_command""#;
             K::Char('c') => self.input(Action::Copy),
             K::Char('m') => self.input(Action::Move),
             K::Char('r') => self.input(Action::Rename),
+            K::Char('x') => self.extract_here(terminal)?,
             K::Char('d') => self.confirm_delete(DeleteAction::Trash)?,
             K::Char('D') => self.confirm_delete(DeleteAction::Permanent)?,
             K::Char('q') => self.quit = true,

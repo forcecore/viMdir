@@ -49,6 +49,7 @@ FILES AND COMMANDS
   c / Insert / Alt+C  Copy current/marked entries
   m / F6 / Alt+M      Move current/marked entries
   r / F2 / Alt+R      Rename current entry
+  x                   Extract current/marked archives here with Ark
   d / Delete / F8     Move current/marked entries to trash
   D / Shift+Delete    Permanently delete, with explicit confirmation
   F3 / Alt+V          View by extension config, or $PAGER / less
@@ -119,8 +120,8 @@ Existing destinations are never overwritten. Trash uses GIO and never
 falls back to permanent deletion. Copy/move failures can leave partial
 work; inspect the error and operation log. Cross-filesystem moves ask
 before copying and removing sources; Y then Enter approves, Esc cancels.
-Archives, FTP/SFTP, and DOS
-execution are not implemented. F11 has no binding.";
+Archive viewing uses your configured viewer; extraction uses Ark.
+FTP/SFTP and DOS execution are not implemented. F11 has no binding.";
 
 fn base() -> Style {
     Style::default().fg(WHITE).bg(BLUE)
