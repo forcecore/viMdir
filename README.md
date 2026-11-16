@@ -342,6 +342,37 @@ A subshell such as `(cd /)` does not change the command shell's directory.
 `exec` replaces the command shell and bypasses its directory handoff. Executables are not launched by Enter: use
 the shell-command dialog when you want to run one.
 
+### Filenames in shell commands
+
+When you open `!`, vimdir snapshots the marked paths. If nothing is marked, it
+uses the highlighted file or directory. The parent entry `..` is excluded, so
+there may be no paths. The input dialog shows the count and syntax hints.
+
+```sh
+cp -- "$@" /tmp/      # copy all marked files, or the highlighted entry
+eog "$@"             # open the supplied file(s)
+eog "$1"             # open only the first supplied path
+printf '%s\n' "$@"   # inspect the supplied paths
+cd -- "$1"           # enter a highlighted/marked directory
+```
+
+Use **`"$@"` with quotes**: each filename remains one argument, including spaces,
+quotes, wildcards, Unicode, newlines, and other filename bytes. Bare `$@` can
+allow splitting and wildcard expansion depending on the shell. `"$1"` is the
+first supplied path; `$#` is their count. These are normal shell positional
+parameters, not vimdir text substitutions. `$path` belongs to viewer configuration
+and is not provided in shell mode.
+
+Marked paths are supplied in deterministic path order. Paths are absolute and
+retain logical symlink names, so they keep referring to the original location
+even after a command changes directory. The command text itself is not a file
+argument. Unmarked files are not included when marks exist.
+
+Editing a command cannot change its captured paths; Esc cancels without running
+anything or clearing marks. Open `!` again after changing your selection to take
+a new snapshot. Commands without file arguments, such as `pwd`, work as before;
+when the cursor is on `..` and nothing is marked, `$#` is zero.
+
 Each session prints its log filename (`$TMPDIR/vimdir-*.log`, usually `/tmp`).
 The log records directory reads and file-operation paths, not file contents.
 These logs remain until you remove them or your temporary directory is cleaned.
@@ -451,6 +482,13 @@ Viewer-configuration tests cover case-insensitive and compound extensions,
 precedence, a fixed session snapshot, pager fallback, duplicate/unknown/invalid
 configuration, and a missing viewer without fallback. Config fixtures are
 isolated from the user's `XDG_CONFIG_HOME` and removed afterward.
+
+Shell filename tests drive Bash, Zsh, and `/bin/sh` through the real PTY. They
+check marked-file priority, cursor and directory fallback, exclusion of `..`,
+`"$@"`/`"$1"`/`$#`, deterministic ordering, prompt hints, cancellation, actual
+copies, and cwd handoff. Filenames include spaces, quotes, Unicode, newlines,
+wildcards, shell metacharacters, and non-UTF-8 bytes. Unselected files and
+nonexecuted filename text provide negative controls.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.

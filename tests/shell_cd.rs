@@ -2829,3 +2829,199 @@ fn missing_configured_viewer_does_not_silently_use_the_pager() -> Result<()> {
     fs::remove_dir_all(&root)?;
     result
 }
+
+#[test]
+fn shell_filename_arguments_preserve_the_highlighted_path() -> Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "vd-shell-path-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing shell filename fixtures {}", root.display());
+    fs::create_dir_all(root.join("home"))?;
+    let result = (|| -> Result<()> {
+        let source = root.join("source ' $(touch PWNED) 한글.txt");
+        fs::write(&source, b"untouched source")?;
+        let marker = root.join("cwd");
+        let mut session = Session::launch("/bin/bash", &root, &marker)?;
+        session.terminal.write_all(b"G")?;
+        session.shell_command("printf '%s\\0' \"$@\" > \"$HOME/args\"")?;
+        session.finish()?;
+        eprintln!(
+            "Reading argument record {}",
+            root.join("home/args").display()
+        );
+        let mut expected = source.as_os_str().as_encoded_bytes().to_vec();
+        expected.push(0);
+        ensure!(
+            fs::read(root.join("home/args"))? == expected,
+            "Shell arguments did not contain the highlighted path"
+        );
+        ensure!(
+            !root.join("PWNED").exists(),
+            "Filename was evaluated as shell code"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing shell filename fixtures {}", root.display());
+    fs::remove_dir_all(&root)?;
+    result
+}
+
+#[test]
+fn shell_filename_arguments_cover_marks_copy_first_path_and_cancellation() -> Result<()> {
+    use std::os::unix::{ffi::OsStringExt, fs::symlink};
+    let fixture = std::env::temp_dir().join(format!(
+        "vd-shell-args-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing shell argument fixtures {}", fixture.display());
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        for (index, shell) in ["/bin/bash", "/bin/zsh", "/bin/sh"].into_iter().enumerate() {
+            let real = fixture.join(format!("real-{index}"));
+            let root = fixture.join(format!("alias-{index}"));
+            fs::create_dir_all(real.join("home/copied"))?;
+            fs::create_dir(real.join("directory space"))?;
+            symlink(&real, &root)?;
+            let names: Vec<std::ffi::OsString> = vec![
+                "alpha space ' \" 한글.txt".into(),
+                "beta $(touch PWNED) [*]?;!.txt".into(),
+                "gamma\nline.txt".into(),
+                std::ffi::OsString::from_vec(b"delta-\xff.txt".to_vec()),
+            ];
+            let mut sources = Vec::new();
+            for (index, name) in names.into_iter().enumerate() {
+                let source = root.join(name);
+                eprintln!("Writing source {source:?}");
+                fs::write(&source, format!("payload-{index}"))?;
+                sources.push(source);
+            }
+            let keep = root.join("keep.txt");
+            fs::write(&keep, b"unselected negative control")?;
+            let marker = fixture.join(format!("cwd-{index}"));
+            let mut session = Session::launch(shell, &root, &marker)?;
+            session
+                .terminal
+                .write_all(b"/alpha\r /beta\r /gamma\r /delta\r /keep\r")?;
+            session.wait_for(0, b"4 marked")?;
+            let start = session.output.len();
+            session.terminal.write_all(b"!")?;
+            session.wait_for(start, b"4 paths")?;
+            ensure!(
+                session.screen.screen().contents().contains("\"$@\" files")
+                    && session
+                        .screen
+                        .screen()
+                        .contents()
+                        .contains("\"$1\" first file"),
+                "Shell dialog lacks argument hints"
+            );
+            session.terminal.write_all(b"touch PWNED")?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b")?;
+            session.wait_for(start, b"[NORMAL]")?;
+            ensure!(!root.join("PWNED").exists(), "Cancelled command executed");
+            ensure!(
+                session.screen.screen().contents().contains("4 marked"),
+                "Cancellation cleared marks"
+            );
+            session.shell_command("printf '%s' \"$#\" > \"$HOME/count\"; for arg do printf '%s\\0' \"$arg\"; done > \"$HOME/args\"; printf '%s\\0' \"$1\" > \"$HOME/first\"; cp -- \"$@\" \"$HOME/copied/\"")?;
+            sources.sort();
+            let mut expected_args = Vec::new();
+            for source in &sources {
+                expected_args.extend_from_slice(source.as_os_str().as_encoded_bytes());
+                expected_args.push(0);
+            }
+            eprintln!(
+                "Reading shell argument records in {}",
+                root.join("home").display()
+            );
+            ensure!(
+                fs::read(root.join("home/count"))? == b"4",
+                "Command text leaked into positional parameters for {shell}"
+            );
+            ensure!(
+                fs::read(root.join("home/args"))? == expected_args,
+                "Wrong argument bytes or ordering for {shell}"
+            );
+            let mut expected_first = sources[0].as_os_str().as_encoded_bytes().to_vec();
+            expected_first.push(0);
+            ensure!(
+                fs::read(root.join("home/first"))? == expected_first,
+                "$1 was not the first selected path"
+            );
+            for source in &sources {
+                let copy = root.join("home/copied").join(source.file_name().unwrap());
+                eprintln!("Reading source {source:?} and copy {copy:?}");
+                ensure!(
+                    fs::read(source)? == fs::read(copy)?,
+                    "Copy did not receive the literal filename"
+                );
+            }
+            ensure!(
+                !root.join("home/copied/keep.txt").exists() && !root.join("PWNED").exists(),
+                "Shell expanded a filename or copied an unselected file"
+            );
+            let start = session.output.len();
+            session.terminal.write_all(b"\x01/keep\r!")?; // clear all marks, then cursor fallback
+            session.wait_for(start, b"1 path")?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b")?;
+            session.wait_for(start, b"[NORMAL]")?;
+            session.shell_command("printf '%s\\0' \"$@\" > \"$HOME/cursor\"")?;
+            let mut expected_cursor = keep.as_os_str().as_encoded_bytes().to_vec();
+            expected_cursor.push(0);
+            eprintln!(
+                "Reading cursor argument record {}",
+                root.join("home/cursor").display()
+            );
+            ensure!(
+                fs::read(root.join("home/cursor"))? == expected_cursor,
+                "Cursor fallback reused stale marks"
+            );
+            session.terminal.write_all(b"gg")?;
+            session.shell_command("printf '%s' \"$#\" > \"$HOME/parent-count\"; for arg do printf '%s\\0' \"$arg\"; done > \"$HOME/parent-args\"")?;
+            eprintln!(
+                "Reading parent-entry argument records in {}",
+                root.join("home").display()
+            );
+            ensure!(
+                fs::read(root.join("home/parent-count"))? == b"0"
+                    && fs::read(root.join("home/parent-args"))?.is_empty(),
+                "Parent entry was passed as a file"
+            );
+            session.terminal.write_all(b"/directory\r")?;
+            session
+                .shell_command("cd -- \"$1\"; printf '%s\\0' \"$1\" > \"$HOME/directory-arg\"")?;
+            session.finish()?;
+            let logical_directory = root.join("directory space");
+            let mut expected_directory_arg =
+                logical_directory.as_os_str().as_encoded_bytes().to_vec();
+            expected_directory_arg.push(0);
+            eprintln!(
+                "Reading shell directory argument {} and cwd {}",
+                root.join("home/directory-arg").display(),
+                marker.display()
+            );
+            ensure!(
+                fs::read(root.join("home/directory-arg"))? == expected_directory_arg,
+                "Logical path was lost or changed after cd"
+            );
+            ensure!(
+                fs::read(&marker)?
+                    == format!("{}\n", real.join("directory space").display()).as_bytes(),
+                "Argument-based cd did not update final shell cwd"
+            );
+            ensure!(
+                fs::read(&keep)? == b"unselected negative control",
+                "Shell commands modified unselected file"
+            );
+        }
+        Ok(())
+    })();
+    eprintln!("Removing shell argument fixtures {}", fixture.display());
+    fs::remove_dir_all(&fixture)?;
+    result
+}
