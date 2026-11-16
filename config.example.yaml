@@ -6,6 +6,11 @@ viewers:
     command: ["zathura", "$path"]
   md:
     command: ["less", "-R", "$path"]
+  # Commands are argument lists, not shell code: a literal "|" won't make a pipe.
+  # For pipelines, invoke a shell explicitly and pass $path separately.
+  # "vimdir-viewer" fills sh's $0; $path becomes $1. Quote "$1" for safe filenames.
+  log.gz:
+    command: ["sh", "-c", 'zcat -- "$1" | less', "vimdir-viewer", "$path"]
   # Optional leading dots and mixed case work too: .PDF, Pdf, and pdf are equivalent.
   # Compound extensions take priority over shorter ones (tar.gz before gz).
   # tar.gz:
