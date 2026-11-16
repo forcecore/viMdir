@@ -96,6 +96,7 @@ exit "$vimdir_result""#,
             .arg(binary)
             .arg(root)
             .arg(marker)
+            .env_remove("PAGER")
             .envs(environment.iter().copied())
             .env("TERM", "xterm-256color")
             .env("SHELL", shell)
@@ -182,7 +183,16 @@ exit "$vimdir_result""#,
         self.wait_for(start, b"Press Enter to return")?;
         let start = self.output.len();
         self.terminal.write_all(b"\r")?;
-        self.wait_for(start, b"F12Menu")?;
+        // Entering the alternate screen briefly restores the old footer. Only
+        // accept frames after the subsequent clear and fresh application draw.
+        self.wait_for(start, b"\x1b[2J")?;
+        let cleared = start
+            + self.output[start..]
+                .windows(4)
+                .rposition(|bytes| bytes == b"\x1b[2J")
+                .context("Missing terminal clear")?
+            + 4;
+        self.wait_for(cleared, b"F12Menu")?;
         // The footer is drawn while an asynchronous navigation is still pending.
         // Wait for completion before Esc, which intentionally cancels pending reads.
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -298,9 +308,13 @@ fn shell_cd_updates_browser_and_parent_shell() -> Result<()> {
                 let mut expected_bytes = expected.as_os_str().as_encoded_bytes().to_vec();
                 expected_bytes.push(b'\n');
                 let description = format!("{shell}: {commands:?}");
+                let parent_cwd = fs::read(&marker)?;
                 ensure!(
-                    fs::read(&marker)? == expected_bytes,
-                    "Parent shell cwd mismatch: {description}"
+                    parent_cwd == expected_bytes,
+                    "Parent shell cwd mismatch: {description}; actual {:?}, expected {:?}; last screen {}",
+                    String::from_utf8_lossy(&parent_cwd),
+                    String::from_utf8_lossy(&expected_bytes),
+                    session.screen.screen().contents()
                 );
                 ensure!(
                     fs::read(root.join("home/command-cwd"))? == expected_bytes,
@@ -2265,5 +2279,235 @@ fn symlink_destination_browser_keeps_logical_navigation_and_typed_path() -> Resu
     })();
     eprintln!("Removing F9 symlink fixtures {}", fixture.display());
     fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
+fn external_pager_receives_the_file_and_returns_without_an_extra_prompt() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let fixture = std::env::temp_dir().join(format!(
+        "vd-pager-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing pager fixtures {}", fixture.display());
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let bin = fixture.join("bin");
+        fs::create_dir(&bin)?;
+        let pager = bin.join("pager tool");
+        eprintln!("Writing pager executable {}", pager.display());
+        fs::write(
+            &pager,
+            r#"#!/bin/sh
+set -eu
+printf '%s\0' "$@" > "$PAGER_RECORD/args"
+pwd -L > "$PAGER_RECORD/cwd"
+printf '%s\0' "${LESSOPEN-}" "${LESSCLOSE-}" "${LESS-}" > "$PAGER_RECORD/env"
+for pager_file do :; done
+cat -- "$pager_file" > "$PAGER_RECORD/payload"
+printf 'PAGER_READY\n'
+IFS= read -r response
+printf 'PAGER_DONE\n'
+exit "${PAGER_EXIT_CODE:-0}"
+"#,
+        )?;
+        fs::set_permissions(&pager, fs::Permissions::from_mode(0o700))?;
+        symlink(&pager, bin.join("less"))?;
+        let search_path = std::env::join_paths(std::iter::once(bin.clone()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").context("PATH missing")?),
+        ))?;
+        let payload = [0, 255, b'\n'].repeat(1024 * 1024);
+        for case in [
+            "default F3",
+            "configured Enter",
+            "Alt+V",
+            "menu",
+            "failing pager",
+        ] {
+            let real = fixture.join(case);
+            let root = fixture.join(format!("{case}-link"));
+            fs::create_dir(&real)?;
+            symlink(&real, &root)?;
+            let source = root.join("source1 ' $(touch PWNED) 한글.txt");
+            eprintln!("Writing pager source {}", source.display());
+            fs::write(&source, &payload)?;
+            fs::write(root.join("source2.txt"), b"second marked file")?;
+            fs::write(root.join("keep.txt"), b"unmarked negative control")?;
+            let marker = fixture.join(format!("{case}-cwd"));
+            let pager_command = format!("'{}' --flag 'two words'", pager.display());
+            let mut environment = vec![
+                ("PAGER_RECORD", real.as_os_str()),
+                ("LESSOPEN", std::ffi::OsStr::new("custom-lessopen %s")),
+                ("LESSCLOSE", std::ffi::OsStr::new("custom-lessclose %s")),
+                ("LESS", std::ffi::OsStr::new("-R")),
+                (
+                    "PAGER_EXIT_CODE",
+                    std::ffi::OsStr::new(if case == "failing pager" { "17" } else { "0" }),
+                ),
+            ];
+            if case != "default F3" {
+                environment.push(("PAGER", std::ffi::OsStr::new(&pager_command)));
+            }
+            let mut session =
+                Session::launch_with_env("/bin/bash", &root, &marker, &search_path, &environment)?;
+            session
+                .terminal
+                .write_all(b"/source1\r /source2\r /source1\r")?;
+            session.wait_for(0, b"2 marked")?;
+            let start = session.output.len();
+            session.terminal.write_all(match case {
+                "configured Enter" => b"\r",
+                "Alt+V" => b"\x1bv",
+                "menu" => b"\x1b[24~jjjjj\r",
+                _ => b"\x1bOR",
+            })?;
+            session.wait_for(start, b"PAGER_READY")?;
+            eprintln!("Reading pager records in {}", real.display());
+            let args = fs::read(real.join("args"))?;
+            let args: Vec<_> = args.split(|b| *b == 0).filter(|s| !s.is_empty()).collect();
+            let expected_args: Vec<&[u8]> = if case == "default F3" {
+                vec![source.as_os_str().as_encoded_bytes()]
+            } else {
+                vec![
+                    b"--flag",
+                    b"two words",
+                    source.as_os_str().as_encoded_bytes(),
+                ]
+            };
+            ensure!(
+                args == expected_args,
+                "Wrong pager arguments for {case}: {args:?}"
+            );
+            ensure!(
+                fs::read(real.join("payload"))? == payload,
+                "Pager did not receive the complete file"
+            );
+            ensure!(
+                fs::read(real.join("cwd"))? == format!("{}\n", root.display()).as_bytes(),
+                "Pager lost logical cwd"
+            );
+            ensure!(
+                fs::read(real.join("env"))? == b"custom-lessopen %s\0custom-lessclose %s\0-R\0",
+                "Pager environment was modified"
+            );
+            let start = session.output.len();
+            session.terminal.write_all(b"quit\r")?;
+            if case == "failing pager" {
+                session.wait_for(start, b"Operation failed")?;
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b")?;
+                session.wait_for(start, b"[NORMAL]")?;
+            } else {
+                session.wait_for(start, b"F12Menu")?;
+            }
+            ensure!(
+                !session.output[start..]
+                    .windows(b"Press Enter to return".len())
+                    .any(|s| s == b"Press Enter to return"),
+                "Pager required an extra Enter"
+            );
+            ensure!(
+                session.screen.screen().contents().contains("2 marked"),
+                "Pager lost marks"
+            );
+            session.rename_current("renamed.txt")?;
+            session.finish()?;
+            eprintln!(
+                "Reading pager result files in {} and {}",
+                real.display(),
+                marker.display()
+            );
+            ensure!(
+                fs::read(root.join("renamed.txt"))? == payload && !source.exists(),
+                "Pager lost cursor position"
+            );
+            ensure!(
+                fs::read(root.join("source2.txt"))? == b"second marked file",
+                "Pager changed another marked file"
+            );
+            ensure!(
+                fs::read(root.join("keep.txt"))? == b"unmarked negative control",
+                "Pager changed unselected file"
+            );
+            ensure!(
+                !root.join("PWNED").exists(),
+                "Filename was interpreted as shell code"
+            );
+            ensure!(
+                fs::read(&marker)? == format!("{}\n", real.display()).as_bytes(),
+                "Pager changed browser cwd"
+            );
+        }
+        Ok(())
+    })();
+    eprintln!("Removing pager fixtures {}", fixture.display());
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
+fn invalid_or_missing_pager_reports_an_error_and_restores_the_browser() -> Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "vd-pager-error-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing pager error fixtures {}", root.display());
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        let search_path = std::env::var_os("PATH").context("PATH missing")?;
+        for (index, (pager, message)) in [
+            ("missing-vimdir-pager-executable", "Pager"),
+            ("", "PAGER must name a program"),
+            ("less 'unterminated", "Invalid PAGER"),
+            ("''", "PAGER must name a program"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let source = root.join(format!("source-{index}.txt"));
+            let renamed = root.join(format!("renamed-{index}.txt"));
+            let marker = root.join(format!("cwd-{index}"));
+            fs::write(&source, b"unchanged payload")?;
+            let mut session = Session::launch_with_env(
+                "/bin/bash",
+                &root,
+                &marker,
+                &search_path,
+                &[("PAGER", std::ffi::OsStr::new(pager))],
+            )?;
+            session
+                .terminal
+                .write_all(format!("/source-{index}\r").as_bytes())?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1bOR")?;
+            session.wait_for(start, b"Operation failed")?;
+            session.wait_for(start, message.as_bytes())?;
+            ensure!(
+                !session.output[start..]
+                    .windows(b"Press Enter to return".len())
+                    .any(|s| s == b"Press Enter to return"),
+                "Pager launch failure waited for Enter"
+            );
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b")?;
+            session.wait_for(start, b"[NORMAL]")?;
+            session.rename_current(renamed.file_name().unwrap().to_str().unwrap())?;
+            session.finish()?;
+            eprintln!("Reading {} and {}", renamed.display(), marker.display());
+            ensure!(
+                fs::read(&renamed)? == b"unchanged payload" && !source.exists(),
+                "Pager failure lost cursor or modified source"
+            );
+            ensure!(
+                fs::read(&marker)? == format!("{}\n", root.display()).as_bytes(),
+                "Pager failure changed cwd"
+            );
+        }
+        Ok(())
+    })();
+    eprintln!("Removing pager error fixtures {}", root.display());
+    fs::remove_dir_all(&root)?;
     result
 }

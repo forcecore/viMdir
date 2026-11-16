@@ -44,6 +44,39 @@ If upgrading from the old `mdir` name, update your shell startup file to source
 `shell/vimdir.sh`, and replace `MDIR_BIN` with `VIMDIR_BIN` if you use that override.
 Start a new shell or run `unset -f mdir` to remove the old shell function.
 
+## External programs
+
+The Rust build needs no GIO, pager, or archive system libraries. These programs
+are invoked at runtime for the corresponding actions:
+
+| Action | Required executable |
+| --- | --- |
+| F3 / Enter / Alt+V / menu View | `$PAGER`, or `less` when unset |
+| F4 edit | `$EDITOR`, or `vi` when unset |
+| Trash | `gio`, as described below |
+| Shell commands | `$SHELL`, or `/bin/sh` when unset |
+
+Install `less` (typically the `less` package) for default file viewing, or install
+and configure another pager. A missing pager produces an error and returns you
+to vimdir; vimdir does not silently choose another viewer.
+
+```sh
+export PAGER='less -R'
+```
+
+`PAGER` accepts a program followed by arguments, with shell-style quoting and
+escaping. For example, `PAGER='"/path/with spaces/pager" --option'` is supported.
+It is parsed as arguments, not executed as shell code: pipes, redirects,
+variables, and command substitutions are not evaluated. Use an executable wrapper
+script for a more elaborate setup. An empty or malformed `PAGER` is an error.
+The selected file's absolute path is appended as one argument.
+
+For archive listings and compressed or converted previews, optionally install
+and configure [lesspipe](https://lesspipe.org/docs.html) for `less`. Its helper
+programs depend on the formats you want to view. Vimdir inherits `LESSOPEN`,
+`LESSCLOSE`, and `LESS` unchanged; it does not install or configure preprocessors.
+Archive browsing and extraction are not added by this integration.
+
 ## Modes and keys
 
 The header shows **NORMAL**, **VISUAL**, **SEARCH**, **COMMAND**, **SHELL**, or the
@@ -238,8 +271,13 @@ message and operation log identify paths. No automatic retries or rollback.
 Permissions are preserved by copy, but ownership, hard-link relationships,
 filesystem attributes, and modification times are not preserved.
 
-The viewer reads at most 2 MiB, replaces invalid UTF-8, and strips control
-characters. It is a text preview, not a binary or legacy Korean encoding viewer.
+F3, Enter on a file, Alt+V, and menu View run the external pager in the displayed
+directory. It receives the original file path, without a vimdir preview size cap
+or text conversion. Quit the pager (`q` in `less`) to return immediately to the
+same cursor, marks, and logical cwd; no extra Enter is required. The pager controls
+its own keys, file-format handling, and resource use. Help, errors, and file
+information still use small internal dialogs.
+
 F4 uses `$EDITOR` as an executable path (no embedded arguments), defaulting to
 `vi`. Shell commands run under `$SHELL -c` (Bash, Zsh, or a POSIX shell) in the displayed
 directory; press Enter after they finish to return. Their final working directory
@@ -339,6 +377,13 @@ stale-result rejection, blocked file actions, and F9 preserving marks and input.
 An ungated directory is the negative control. A separate fixture exceeds the
 entry limit and checks the warning, select-all bound, and beyond-cap search in
 both browsers against actual filesystem copies and the final shell cwd.
+
+Pager tests use a controlled external executable under the real PTY. They check
+F3/Enter/Alt+V/menu dispatch, the default `less`, quoted program paths and arguments,
+full file delivery beyond the old preview cap, inherited lesspipe variables,
+immediate return, and cursor/mark/logical-cwd preservation. Failure checks cover
+missing executables, invalid configuration, and nonzero exits. Filename shell
+metacharacters remain literal; unrelated files are negative controls.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.
