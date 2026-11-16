@@ -2511,3 +2511,103 @@ fn invalid_or_missing_pager_reports_an_error_and_restores_the_browser() -> Resul
     fs::remove_dir_all(&root)?;
     result
 }
+
+#[test]
+fn real_less_binary_prompt_explains_choices_and_default() -> Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "vd-less-prompt-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing real less prompt fixtures {}", root.display());
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        let search_path = std::env::var_os("PATH").context("PATH missing")?;
+        let less = std::env::split_paths(&search_path)
+            .map(|p| p.join("less"))
+            .find(|p| p.is_file())
+            .context("This regression test requires the real less executable")?;
+        for (case, answer) in [
+            ("Enter", b"\r".as_slice()),
+            ("No", b"n\r".as_slice()),
+            ("Yes", b"y\r".as_slice()),
+            ("text", b"".as_slice()),
+        ] {
+            let source = root.join(format!("source-{case}"));
+            let marker = root.join(format!("cwd-{case}"));
+            let mut payload = if case == "text" {
+                Vec::new()
+            } else {
+                vec![0; 16]
+            };
+            payload.extend_from_slice(b"PAGER_PAYLOAD_MARKER\n");
+            fs::write(&source, &payload)?;
+            let environment = [
+                ("PAGER", less.as_os_str()),
+                ("LESS", std::ffi::OsStr::new("")),
+                ("LESSOPEN", std::ffi::OsStr::new("")),
+                ("LESSCLOSE", std::ffi::OsStr::new("")),
+                ("LESSMSG", std::ffi::OsStr::new("")),
+                ("LC_ALL", std::ffi::OsStr::new("C")),
+            ];
+            let mut session =
+                Session::launch_with_env("/bin/bash", &root, &marker, &search_path, &environment)?;
+            session
+                .terminal
+                .write_all(format!("/source-{case}\r").as_bytes())?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1bOR")?;
+            session.wait_for(start, b"Binary-file question [y/N]")?;
+            session.wait_for(start, b"Enter alone = cancel (default No)")?;
+            if case != "text" {
+                session.wait_for(start, b"See it anyway?")?;
+                ensure!(
+                    !session.output[start..]
+                        .windows(b"PAGER_PAYLOAD_MARKER".len())
+                        .any(|w| w == b"PAGER_PAYLOAD_MARKER"),
+                    "Binary data appeared before confirmation"
+                );
+                session.terminal.write_all(answer)?;
+            }
+            if case == "Yes" || case == "text" {
+                session.wait_for(start, b"PAGER_PAYLOAD_MARKER")?;
+                if case == "text" {
+                    ensure!(
+                        !session.output[start..]
+                            .windows(b"See it anyway?".len())
+                            .any(|w| w == b"See it anyway?"),
+                        "Text file triggered binary confirmation"
+                    );
+                }
+                let start = session.output.len();
+                session.terminal.write_all(b"q")?;
+                session.wait_for(start, b"F12Menu")?;
+            } else {
+                session.wait_for(start, b"less: file declined or could not be viewed")?;
+                ensure!(
+                    !session.output[start..]
+                        .windows(b"Operation failed".len())
+                        .any(|w| w == b"Operation failed"),
+                    "Declining opened an error dialog"
+                );
+                ensure!(
+                    !session.output[start..]
+                        .windows(b"PAGER_PAYLOAD_MARKER".len())
+                        .any(|w| w == b"PAGER_PAYLOAD_MARKER"),
+                    "Declining displayed binary data"
+                );
+            }
+            session.finish()?;
+            eprintln!("Reading {} and {}", source.display(), marker.display());
+            ensure!(fs::read(&source)? == payload, "Viewing changed source");
+            ensure!(
+                fs::read(&marker)? == format!("{}\n", root.display()).as_bytes(),
+                "Viewing changed cwd"
+            );
+        }
+        Ok(())
+    })();
+    eprintln!("Removing real less prompt fixtures {}", root.display());
+    fs::remove_dir_all(&root)?;
+    result
+}

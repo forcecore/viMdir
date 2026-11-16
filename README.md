@@ -77,6 +77,15 @@ programs depend on the formats you want to view. Vimdir inherits `LESSOPEN`,
 `LESSCLOSE`, and `LESS` unchanged; it does not install or configure preprocessors.
 Archive browsing and extraction are not added by this integration.
 
+When the pager executable is named `less`, vimdir shows these cues before launch:
+`q` returns to vimdir; at the initial binary-file question, type `y` then Enter
+to view, or press Enter alone (default **No**) to cancel. `n` then Enter also
+cancels. Vimdir keeps less's own confirmation and does not force binary files open.
+Less returns status 1 both when a binary file is declined and for some read
+errors. Vimdir reports this in its status bar instead of opening a failure dialog;
+it does not assume which happened. Missing executables and other failure statuses
+still show an error dialog.
+
 ## Modes and keys
 
 The header shows **NORMAL**, **VISUAL**, **SEARCH**, **COMMAND**, **SHELL**, or the
@@ -321,6 +330,10 @@ entries to remove. Earlier entries in the batch may already have moved.
 permissions, and mount availability, then refresh or navigate again. Failed
 navigation keeps the previous cwd and history; cancelled results are discarded.
 
+`[VIMDIR-7]` records less returning status 1. This can mean that its binary-file
+question was declined or that the file could not be read. Check the file path
+and permissions if you intended to view it; declining requires no action.
+
 This version implements local browsing, MCD, and file management. Archive
 browsing, FTP/SFTP, DOS execution, configurable program keys, and persistent
 settings are not implemented.
@@ -383,7 +396,10 @@ F3/Enter/Alt+V/menu dispatch, the default `less`, quoted program paths and argum
 full file delivery beyond the old preview cap, inherited lesspipe variables,
 immediate return, and cursor/mark/logical-cwd preservation. Failure checks cover
 missing executables, invalid configuration, and nonzero exits. Filename shell
-metacharacters remain literal; unrelated files are negative controls.
+metacharacters remain literal; unrelated files are negative controls. Binary-prompt
+tests require the real `less` executable on `PATH`; they verify the visible key
+cues, Enter/No declining without an error dialog, Yes opening the file, and a
+plain-text negative control.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.

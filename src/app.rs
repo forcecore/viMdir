@@ -16,7 +16,7 @@ use std::{
     fs,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitStatus},
     time::{Duration, Instant},
 };
 
@@ -99,7 +99,7 @@ enum SearchDirection {
 
 enum ReturnToBrowser {
     AfterEnter,
-    Immediately,
+    Immediately { intro: Option<&'static str> },
 }
 
 enum MoveAuthorization {
@@ -652,8 +652,25 @@ impl App {
             .context("PAGER must name a program, for example less or less -R")?;
         let mut command = Command::new(program);
         command.args(args).arg(&path);
-        self.run_external(terminal, &mut command, ReturnToBrowser::Immediately)
-            .with_context(|| format!("Pager {program:?} failed; check that it is installed and PAGER is configured correctly"))
+        let is_less = Path::new(program)
+            .file_name()
+            .is_some_and(|name| name == "less");
+        let intro = is_less.then_some(
+            "less: q = return to vimdir.\nBinary-file question [y/N] (if asked):\n  y + Enter = view; n + Enter or Enter alone = cancel (default No)."
+        );
+        let status = self.run_external(terminal, &mut command, ReturnToBrowser::Immediately { intro })
+            .with_context(|| format!("Pager {program:?} failed; check that it is installed and PAGER is configured correctly"))?;
+        if status.success() {
+            return Ok(());
+        }
+        if is_less && status.code() == Some(1) {
+            // less uses status 1 both for declining its binary-file question and
+            // for read errors. Report the ambiguity; never claim it was cancelled.
+            self.status = "less: file declined or could not be viewed (status 1)".into();
+            files::trace(&format!("[VIMDIR-7] {}", self.status), &path)?;
+            return Ok(());
+        }
+        bail!("Pager {program:?} exited with {status}")
     }
 
     fn shell_command(&mut self, terminal: &mut Screen, text: &str) -> Result<()> {
@@ -726,7 +743,11 @@ eval "$1""#;
     }
 
     fn external(&mut self, terminal: &mut Screen, command: &mut Command) -> Result<()> {
-        self.run_external(terminal, command, ReturnToBrowser::AfterEnter)
+        let status = self.run_external(terminal, command, ReturnToBrowser::AfterEnter)?;
+        if !status.success() {
+            bail!("Command exited with {status}");
+        }
+        Ok(())
     }
 
     fn run_external(
@@ -734,16 +755,22 @@ eval "$1""#;
         terminal: &mut Screen,
         command: &mut Command,
         return_to: ReturnToBrowser,
-    ) -> Result<()> {
+    ) -> Result<ExitStatus> {
         files::trace("RUN external command in", &self.cwd)?;
         disable_raw_mode()?;
         execute!(io::stdout(), LeaveAlternateScreen)?;
-        let result = command
-            .current_dir(&self.cwd)
-            .env("PWD", &self.cwd)
-            .status();
+        let result = (|| {
+            if let ReturnToBrowser::Immediately { intro: Some(intro) } = &return_to {
+                writeln!(io::stderr(), "{intro}")?;
+                io::stderr().flush()?;
+            }
+            command
+                .current_dir(&self.cwd)
+                .env("PWD", &self.cwd)
+                .status()
+        })();
         let pause = match return_to {
-            ReturnToBrowser::Immediately => Ok(()),
+            ReturnToBrowser::Immediately { .. } => Ok(()),
             ReturnToBrowser::AfterEnter => (|| -> io::Result<()> {
                 eprint!("\nPress Enter to return to vimdir...");
                 io::stderr().flush()?;
@@ -763,10 +790,7 @@ eval "$1""#;
         pause?;
         let status = result?;
         self.refresh()?;
-        if !status.success() {
-            bail!("Command exited with {status}");
-        }
-        Ok(())
+        Ok(status)
     }
 
     fn history(&mut self, backwards: bool) -> Result<()> {
