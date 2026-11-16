@@ -98,6 +98,7 @@ exit "$vimdir_result""#,
             .arg(marker)
             .env_remove("PAGER")
             .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
             .envs(environment.iter().copied())
             .env("TERM", "xterm-256color")
             .env("SHELL", shell)
@@ -4643,7 +4644,7 @@ fn sftp_absent_server_fails_without_changing_files() -> Result<()> {
         Session::launch_with_path("/bin/bash", &root, &fixture.join("absent-cwd"), &path)?;
     let start = session.output.len();
     session.terminal.write_all(b"svimdir-e2e\r")?;
-    session.wait_for(start, b"Operation failed")?;
+    session.wait_for(start, b"Connection failed")?;
     ensure!(
         fs::read(root.join("untouched"))? == b"negative control",
         "Failed connection changed files"
@@ -4784,6 +4785,20 @@ exec {} "$@"
         let start = session.output.len();
         session.terminal.write_all(key)?;
         session.wait_for(start, b"REMOTE_PAGER_READY")?;
+        // Leaving the alternate screen can restore the previous pager's READY
+        // text. Require a newly emitted marker before reading this run's files.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.output[start..]
+            .windows(b"REMOTE_PAGER_READY".len())
+            .any(|bytes| bytes == b"REMOTE_PAGER_READY")
+        {
+            ensure!(
+                Instant::now() < deadline,
+                "Current remote pager never became ready"
+            );
+            session.pump()?;
+            thread::sleep(Duration::from_millis(10));
+        }
         let cache_path = PathBuf::from(fs::read_to_string(local.join("cache-path"))?);
         let cache = cache_path.parent().unwrap().parent().unwrap().to_path_buf();
         eprintln!("Reading preview cache {}", cache.display());
@@ -4803,9 +4818,10 @@ exec {} "$@"
             fs::metadata(&cache)?.permissions().mode() & 0o777 == 0o700,
             "Cache is not private"
         );
+        let viewer_cwd = fs::read_to_string(local.join("viewer-cwd"))?;
         ensure!(
-            fs::read_to_string(local.join("viewer-cwd"))? == format!("{}\n", local.display()),
-            "Viewer cwd changed"
+            viewer_cwd == format!("{}\n", local.display()),
+            "Viewer cwd changed: {viewer_cwd:?}"
         );
         let start = session.output.len();
         session.terminal.write_all(b"\r")?;
@@ -5177,4 +5193,241 @@ fn wait_for_help_cleanup(temporary: &Path) -> Result<()> {
         );
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn wait_connection_text(session: &mut Session, expected: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        session.pump()?;
+        let contents = session.screen.screen().contents();
+        let lines: Vec<_> = contents.lines().collect();
+        let field = lines
+            .iter()
+            .position(|line| line.contains("SFTP: SSH alias"))
+            .and_then(|index| lines.get(index + 1))
+            .and_then(|line| line.split('║').nth(1))
+            .map(str::trim);
+        if field == Some(expected) {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Connection field did not become {expected:?}: {contents}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn connection_prompt_recalls_completes_edits_and_preserves_failed_input() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = std::env::temp_dir().join(format!(
+        "vd-connect-prompt-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing connection prompt fixtures {}", fixture.display());
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        for case in ["fallback", "xdg"] {
+            let root = fixture.join(case);
+            let bin = root.join("bin");
+            fs::create_dir_all(&bin)?;
+            let fallback = root.join("home/.local/state/vimdir/connections.yaml");
+            let state = root.join("state");
+            let history = if case == "xdg" {
+                state.join("vimdir/connections.yaml")
+            } else {
+                fallback.clone()
+            };
+            fs::create_dir_all(history.parent().unwrap())?;
+            let saved =
+                "connections:\n  - storage /new\n  - storage /old\n  - other '/space 한글'\n";
+            fs::write(&history, saved)?;
+            if case == "xdg" {
+                fs::create_dir_all(fallback.parent().unwrap())?;
+                fs::write(&fallback, "connections: [wrong-history /must-not-appear]\n")?;
+            }
+            fs::write(root.join("keep"), b"negative control")?;
+            let ssh = bin.join("ssh");
+            fs::write(
+                &ssh,
+                "#!/bin/sh\nlast=\nprevious=\nfor argument do previous=\"$last\"; last=\"$argument\"; done\nprintf '%s' \"$previous\" > \"$CONNECT_RECORD/attempt-host\"\nprintf 'fixture authentication failed\\n' >&2\nexit 42\n",
+            )?;
+            fs::set_permissions(ssh, fs::Permissions::from_mode(0o700))?;
+            let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+                &std::env::var_os("PATH").context("PATH missing")?,
+            )))?;
+            let mut environment = vec![("CONNECT_RECORD", root.as_os_str())];
+            if case == "xdg" {
+                environment.push(("XDG_STATE_HOME", state.as_os_str()));
+            }
+            let mut session = Session::launch_with_env(
+                "/bin/bash",
+                &root,
+                &root.join("cwd"),
+                &path,
+                &environment,
+            )?;
+            let start = session.output.len();
+            session.terminal.write_all(b"/keep\rvs")?;
+            session.wait_for(start, b"Up/Down: history")?;
+            wait_connection_text(&mut session, "")?;
+            session.terminal.write_all(b"sto\t")?;
+            wait_connection_text(&mut session, "storage /new")?;
+            session.terminal.write_all(b"\t")?;
+            wait_connection_text(&mut session, "storage /old")?;
+            session.terminal.write_all(b"\x1b[Z")?;
+            wait_connection_text(&mut session, "storage /new")?;
+            session.terminal.write_all(b"\x15oth\x1b[Z")?;
+            wait_connection_text(&mut session, "other '/space 한글'")?;
+            session.terminal.write_all(b"\x15draft\x1b[A\x1b[A")?;
+            wait_connection_text(&mut session, "storage /old")?;
+            session.terminal.write_all(b"\x1b[B\x1b[B")?;
+            wait_connection_text(&mut session, "draft")?;
+            ensure!(
+                !root.join("attempt-host").exists(),
+                "History navigation connected without Enter"
+            );
+            let start = session.output.len();
+            session.terminal.write_all(b"\x15storage 'bad\r")?;
+            session.wait_for(start, b"Unclosed quote")?;
+            wait_connection_text(&mut session, "storage 'bad")?;
+            ensure!(
+                !root.join("attempt-host").exists(),
+                "Invalid quoting reached SSH"
+            );
+            let start = session.output.len();
+            session.terminal.write_all(b"\x15typo-host\r")?;
+            session.wait_for(start, b"Connection failed:")?;
+            wait_connection_text(&mut session, "typo-host")?;
+            eprintln!(
+                "Reading failed SSH attempt {}",
+                root.join("attempt-host").display()
+            );
+            ensure!(
+                fs::read_to_string(root.join("attempt-host"))? == "typo-host",
+                "Wrong connection attempt"
+            );
+            // Correct the mistake in place; Home/Delete/End edit the retained input.
+            session.terminal.write_all(b"\x1b[H\x1b[3~\x1b[F")?;
+            wait_connection_text(&mut session, "ypo-host")?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b")?;
+            session.wait_for(start, b"[NORMAL]")?;
+            session.wait_for(start, b"1 marked")?;
+            session.finish()?;
+            ensure!(
+                fs::read_to_string(&history)? == saved,
+                "Cancelled/failed targets entered history"
+            );
+            ensure!(
+                fs::read(root.join("keep"))? == b"negative control",
+                "Connection prompt modified local data"
+            );
+            // A new process must still load the same persisted history.
+            let mut session = Session::launch_with_env(
+                "/bin/bash",
+                &root,
+                &root.join("cwd-again"),
+                &path,
+                &environment,
+            )?;
+            session.terminal.write_all(b"s\x1b[A")?;
+            wait_connection_text(&mut session, "storage /new")?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b")?;
+            session.wait_for(start, b"[NORMAL]")?;
+            session.finish()?;
+        }
+        Ok(())
+    })();
+    eprintln!("Removing connection prompt fixtures {}", fixture.display());
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
+#[test]
+#[ignore = "Run through tests/sftp_e2e.py or tests/sftp_localhost.py"]
+fn sftp_remote_connection_history_reconnects_and_rejects_bad_directories() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture =
+        PathBuf::from(std::env::var_os("VIMDIR_SFTP_FIXTURE").context("Use an SFTP test runner")?);
+    let host = std::env::var("VIMDIR_SFTP_TEST_HOST").unwrap_or_else(|_| "vimdir-e2e".into());
+    let local = fixture.join("connection-local");
+    let remote = fixture.join("connection remote");
+    let state = local.join("state");
+    let history = state.join("vimdir/connections.yaml");
+    eprintln!(
+        "Writing connection history fixtures {} and {}",
+        local.display(),
+        remote.display()
+    );
+    fs::create_dir(&local)?;
+    fs::create_dir(&remote)?;
+    fs::write(remote.join("remote-marker.txt"), b"remote negative control")?;
+    let path = std::env::join_paths(std::iter::once(fixture.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").context("PATH missing")?),
+    ))?;
+    let environment = [("XDG_STATE_HOME", state.as_os_str())];
+    let target = format!("{host} '{}'", remote.display());
+    let mut session =
+        Session::launch_with_env("/bin/bash", &local, &local.join("cwd"), &path, &environment)?;
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(format!("s{host} '{}/does-not-exist'\r", remote.display()).as_bytes())?;
+    session.wait_for(start, b"Cannot open remote directory")?;
+    ensure!(
+        !history.exists(),
+        "Failed initial directory entered history"
+    );
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(format!("\x15{target}\r").as_bytes())?;
+    session.wait_for(start, b"remote-marker.txt")?;
+    eprintln!(
+        "Reading persisted successful connection {}",
+        history.display()
+    );
+    let saved = fs::read_to_string(&history)?;
+    let parsed: std::collections::BTreeMap<String, Vec<String>> = serde_saphyr::from_str(&saved)?;
+    ensure!(
+        parsed["connections"].len() == 1,
+        "Success not saved exactly once"
+    );
+    let words = shlex::split(&parsed["connections"][0]).context("Invalid saved quoting")?;
+    ensure!(
+        words == [host.clone(), remote.display().to_string()],
+        "Wrong saved destination"
+    );
+    ensure!(
+        fs::metadata(&history)?.permissions().mode() & 0o777 == 0o600,
+        "History is not private"
+    );
+    session.finish()?;
+    // Complete/reconnect from a fresh process without retyping the remote path.
+    let mut session = Session::launch_with_env(
+        "/bin/bash",
+        &local,
+        &local.join("cwd-again"),
+        &path,
+        &environment,
+    )?;
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(format!("s{host}\t\r").as_bytes())?;
+    session.wait_for(start, b"remote-marker.txt")?;
+    ensure!(
+        fs::read_to_string(&history)? == saved,
+        "Repeated successful connection was duplicated"
+    );
+    ensure!(
+        fs::read(remote.join("remote-marker.txt"))? == b"remote negative control",
+        "Reconnecting modified remote data"
+    );
+    session.finish()?;
+    Ok(())
 }

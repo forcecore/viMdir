@@ -280,6 +280,24 @@ handles `~/.ssh/config`, identity files, agent authentication, host-key checking
 ports, and jump hosts. Vimdir temporarily returns the terminal to OpenSSH for
 authentication prompts; it does not read private keys or store passwords.
 
+The connection prompt lists recent successful targets, newest first. **Up/Down**
+recalls history; Down past the newest entry restores your unfinished draft.
+Type a prefix and press **Tab / Shift+Tab** to cycle matching saved targets,
+including their remote directory. **Left/Right, Home/End, Backspace/Delete** edit
+the field, and **Ctrl+U** clears it. Enter is always required to connect; Esc
+cancels. Connection and initial-directory errors keep the entered text available
+for correction in the same dialog.
+
+The last **50** distinct successful targets persist in
+`$XDG_STATE_HOME/vimdir/connections.yaml`, falling back to
+`~/.local/state/vimdir/connections.yaml`. Only the host and optional directory are
+saved, with owner-only file permissions; credentials remain with OpenSSH. Reusing
+a target moves it to the top. Failed and cancelled attempts are not saved.
+Remove this file to clear history. Completion uses these saved targets, so it
+does not contact a server while you type. History writes are atomic and the
+stored file is bounded to 64 KiB. Invalid history files produce an error naming
+the file instead of silently discarding entries.
+
 The left pane is local and the right pane is remote. **Tab** switches focus;
 the `>` label identifies the active side. Each side keeps its own cursor, marks,
 history, search, and hidden-file setting. Enter opens folders, Backspace goes up,
@@ -622,6 +640,11 @@ remote shell-command permissions, and the logged temporary paths. A refused or
 failed preview never changes the remote source. If cleanup failed, remove the
 named preview directory after the viewer has exited.
 
+`[VIMDIR-12]` means a successful connection could not be saved to recent history.
+The connection stays open. Check the named state directory and file permissions;
+correct the problem before reconnecting. Unknown or malformed history entries
+must be corrected in the named file, or remove the file to clear history.
+
 This version implements local/SFTP browsing, local MCD, and file management. Archive
 browsing, FTP, DOS execution, configurable program keys, and persistent
 settings are not implemented.
@@ -730,6 +753,13 @@ plain-text negative control.
 Help tests cover F1/menu dispatch, pager arguments, viewer-association bypass,
 private temporary-file cleanup, failures, and cursor/selection/cwd preservation.
 A real `less` check verifies the default pager and searching beyond the first screen.
+
+Connection-prompt tests isolate state under temporary HOME/XDG directories and
+verify history recall, completion, draft restoration, Unicode editing, retained
+failed input, and cancellation preserving marks/data. History unit tests cover
+atomic saves, deduplication, bounds, and malformed files. The opt-in SSH runners
+also verify saving a successful target, reconnecting from a new process, and
+rejecting an invalid initial directory without saving it.
 
 Viewer-configuration tests cover case-insensitive and compound extensions,
 `$path` placement, literal arguments, non-UTF-8 filenames, config location and

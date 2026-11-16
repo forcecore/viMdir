@@ -94,7 +94,8 @@ impl History {
         };
         let mut text = String::new();
         file.take(HISTORY_LIMIT_BYTES + 1)
-            .read_to_string(&mut text)?;
+            .read_to_string(&mut text)
+            .with_context(|| format!("Read connection history {}", path.display()))?;
         ensure!(
             text.len() as u64 <= HISTORY_LIMIT_BYTES,
             "Connection history exceeds size limit: {}",
