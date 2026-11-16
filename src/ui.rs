@@ -152,6 +152,10 @@ fn bar() -> Style {
     Style::default().fg(Color::Black).bg(CYAN)
 }
 
+fn active_cursor() -> Style {
+    bar().add_modifier(Modifier::BOLD)
+}
+
 fn remote_base() -> Style {
     Style::default().fg(WHITE).bg(REMOTE_BACKGROUND)
 }
@@ -217,19 +221,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         parts[1],
     );
     if let Some(mut peer) = app.peer.take() {
+        let inactive_cursor = Style::default().fg(Color::Gray).bg(Color::DarkGray);
         let panes = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
             .split(parts[2]);
         let labels = (format!("> {}", app.endpoint_label()), peer.endpoint_label());
         if app.remote.is_some() {
-            draw_side(frame, panes[0], &mut peer, &labels.1);
-            draw_side(frame, panes[1], app, &labels.0);
+            draw_side(frame, panes[0], &mut peer, &labels.1, inactive_cursor);
+            draw_side(frame, panes[1], app, &labels.0, active_cursor());
         } else {
-            draw_side(frame, panes[0], app, &labels.0);
-            draw_side(frame, panes[1], &mut peer, &labels.1);
+            draw_side(frame, panes[0], app, &labels.0, active_cursor());
+            draw_side(frame, panes[1], &mut peer, &labels.1, inactive_cursor);
         }
         app.peer = Some(peer);
     } else {
-        draw_entries(frame, parts[2], app);
+        draw_entries(frame, parts[2], app, active_cursor());
     }
     let files = app.entries.iter().filter(|e| !e.directory).count();
     let dirs = app
@@ -859,7 +864,7 @@ fn draw_tree(frame: &mut Frame, tree: &crate::tree::Tree, purpose: &TreePurpose)
     );
 }
 
-fn draw_entries(frame: &mut Frame, area: Rect, app: &mut App) {
+fn draw_entries(frame: &mut Frame, area: Rect, app: &mut App, cursor_style: Style) {
     let columns = app.columns.min((area.width as usize / 24).max(1));
     let regions =
         Layout::horizontal(vec![Constraint::Ratio(1, columns as u32); columns]).split(area);
@@ -896,10 +901,7 @@ fn draw_entries(frame: &mut Frame, area: Rect, app: &mut App) {
                 WHITE
             };
             let style = if index == app.cursor {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(CYAN)
-                    .add_modifier(Modifier::BOLD)
+                cursor_style
             } else {
                 base().fg(if selected { Color::Yellow } else { color })
             };
@@ -989,7 +991,7 @@ fn draw_directory_picker(frame: &mut Frame, picker: &mut DirectoryPicker) {
             .scroll((0, scroll)),
         sections[0],
     );
-    draw_entries(frame, sections[1], &mut picker.browser);
+    draw_entries(frame, sections[1], &mut picker.browser, active_cursor());
     let status = if matches!(picker.browser.modal, Some(Modal::Search { .. })) {
         format!(
             "/{} · {}",
@@ -1147,7 +1149,7 @@ fn draw_compression(frame: &mut Frame, area: Rect, dialog: &Compression) {
     );
 }
 
-fn draw_side(frame: &mut Frame, area: Rect, browser: &mut App, label: &str) {
+fn draw_side(frame: &mut Frame, area: Rect, browser: &mut App, label: &str, cursor_style: Style) {
     let rows = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
@@ -1159,7 +1161,7 @@ fn draw_side(frame: &mut Frame, area: Rect, browser: &mut App, label: &str) {
             .style(base().fg(Color::Yellow)),
         rows[0],
     );
-    draw_entries(frame, rows[1], browser);
+    draw_entries(frame, rows[1], browser, cursor_style);
     frame.render_widget(
         Paragraph::new(format!(
             "{} marked · {}",
