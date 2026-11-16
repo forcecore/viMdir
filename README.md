@@ -67,6 +67,7 @@ are invoked at runtime for the corresponding actions:
 | `x` Extract here | `ark` (Qt/KDE runtime dependencies; no Rust bindings) |
 | `C` Compress | `ark`, with support for the selected archive format |
 | `s` SFTP | `ssh` locally; an SSH server with SFTP on the remote host |
+| Remote F3 / Enter preview | `gzip` locally and remotely, remote shell access over SSH, and the usual viewer/pager locally |
 | `R` Directory sync | `rsync` locally and remotely, plus remote shell access over SSH |
 | Shell commands | `$SHELL`, or `/bin/sh` when unset |
 
@@ -308,8 +309,24 @@ Existing rename/move destinations are refused. Cross-filesystem remote moves fai
 explicitly; cross-machine moves are not implemented. **D/Shift+Delete** performs
 confirmed permanent removal, recursively for folders and without following
 symlinks. Remote `d`/Delete/F8 reports that trash is unavailable; it never turns
-into permanent deletion. Remote viewing/editing, `!`, Ark, MCD, and the command
+into permanent deletion. Remote editing, `!`, Ark, MCD, and the command
 menu are unavailable in this version; those actions remain available locally.
+
+**Remote preview (F3 / Enter on a file):** files strictly smaller than **10 MB
+(10,000,000 bytes)** are downloaded using remote `gzip`, then decompressed locally
+and opened with the configured extension viewer or `$PAGER`/`less`. Larger files
+show a warning; copy them locally to view them. The size is checked again before
+downloading, and decompressed output is independently bounded in case the source
+grows. Esc cancels a pending download; the status bar shows progress.
+
+Preview requires `gzip` on both machines and SSH shell-command access, so an
+SFTP-only account cannot use it. No additional Cargo dependency is required.
+Each preview uses a private temporary directory, with a compressed copy and a
+decompressed file retaining the original filename for viewer associations. Both
+are removed on cancellation, failure, or viewer exit. Configure GUI viewers with
+their wait/foreground option: a detached viewer may otherwise lose its temporary
+file. This is a read-only snapshot; viewer edits are never uploaded. Preview
+preserves the pane, cursor, selections, and local shell directory.
 
 **Directory sync (`R`):** highlight a directory in each pane. The dialog captures
 those two paths and defaults to copying contents from the focused side to the
@@ -490,7 +507,7 @@ message and operation log identify paths. No automatic retries or rollback.
 Permissions are preserved by copy, but ownership, hard-link relationships,
 filesystem attributes, and modification times are not preserved.
 
-F3, Enter on a file, Alt+V, and menu View run the external pager in the displayed
+Locally, F3, Enter on a file, Alt+V, and menu View run the external pager in the displayed
 directory. It receives the original file path, without a vimdir preview size cap
 or text conversion. Quit the pager (`q` in `less`) to return immediately to the
 same cursor, marks, and logical cwd; no extra Enter is required. The pager controls
@@ -594,6 +611,12 @@ destination work. Rename/move errors can also indicate an existing target or a
 remote filesystem boundary. Copy failures preserve sources; batch mutations may
 have completed earlier entries before failing.
 
+`[VIMDIR-11]` records remote preview refusal, download/decompression failure, or
+temporary-file cleanup failure. Check the size limit, `gzip` on both machines,
+remote shell-command permissions, and the logged temporary paths. A refused or
+failed preview never changes the remote source. If cleanup failed, remove the
+named preview directory after the viewer has exited.
+
 This version implements local/SFTP browsing, local MCD, and file management. Archive
 browsing, FTP, DOS execution, configurable program keys, and persistent
 settings are not implemented.
@@ -619,8 +642,8 @@ then runs the real terminal SFTP/rsync checks in a disposable
 `/tmp/vimdir-sftp-localhost-*` directory. Your existing OpenSSH configuration and
 keys provide authentication; the test does not inspect private keys, update
 known-host files, or start/stop SSH services. Localhost must already be trusted,
-with `rsync` available remotely. Local prerequisites are Cargo, Bash, OpenSSH,
-rsync, Python, and `logzero`. This runner needs no PM2. Fixtures are removed even
+with `rsync` and `gzip` available remotely. Local prerequisites are Cargo, Bash, OpenSSH,
+rsync, gzip, Python, and `logzero`. This runner needs no PM2. Fixtures are removed even
 when a check fails, and an outer sentinel verifies that synchronization leaves
 unrelated test data unchanged.
 
@@ -637,6 +660,9 @@ This harness additionally requires `pm2`, `sshd`, `ssh-keygen`, `rsync`,
 SSH configuration, never reading production keys. It verifies actual uploads,
 downloads, symlinks, mutations, overwrite refusal, cancellation, browsing, capped
 search, rsync defaults/direction/preview/deletion, and local shell cwd handoff.
+Remote preview checks cover F3/Enter, gzip transfer, private temporary files and
+cleanup, size refusal, fresh metadata, cancellation, and missing tools/viewers.
+Unit tests also verify decompressed-size limits against real gzip output.
 An absent-server negative control checks failure without data changes. The
 namespace, fixture files, and test logs are cleaned afterward. For interrupted
 runs, remove the namespace with `pm2 delete vimdir-sftp-e2e` and inspect the logged

@@ -2,7 +2,7 @@
 """Real SFTP/rsync terminal tests with a disposable pm2-owned SSH server.
 
 Run: source ~/usr/activate_python.sh; python tests/sftp_e2e.py
-Prerequisites: pm2, sshd, ssh-keygen, rsync, cargo, hashed_util, logzero.
+Prerequisites: pm2, sshd, ssh-keygen, rsync, gzip, cargo, hashed_util, logzero.
 Recovery: pm2 delete vimdir-sftp-e2e; the logged temporary fixture is disposable.
 Uses generated fixture keys only. Never reads ~/.ssh or production credentials.
 """
@@ -44,7 +44,7 @@ async def cleanup() -> None:
 
 
 async def main() -> int:
-    for executable in ("pm2", "sshd", "ssh-keygen", "rsync", "cargo"):
+    for executable in ("pm2", "sshd", "ssh-keygen", "rsync", "gzip", "cargo"):
         if shutil.which(executable) is None:
             logger.warning("SKIP: %s missing", executable)
             return 0
@@ -148,9 +148,10 @@ LogLevel VERBOSE
                 "test",
                 "--locked",
                 "--offline",
-                "sftp_remote_round_trip_sync_and_mutations",
+                "sftp_remote_",
                 "--",
                 "--ignored",
+                "--test-threads=1",
                 "--nocapture",
             )
             logger.info(
@@ -167,6 +168,7 @@ LogLevel VERBOSE
                 "sftp_absent_server_fails_without_changing_files",
                 "--",
                 "--ignored",
+                "--test-threads=1",
                 "--nocapture",
                 timeout_s=15,
             )

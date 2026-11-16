@@ -2,8 +2,8 @@
 """Opt-in SFTP/rsync terminal tests using existing passwordless ssh localhost.
 
 Run: source ~/usr/activate_python.sh; python tests/sftp_localhost.py
-Requires ssh localhost already trusted, same user/filesystem, remote rsync,
-and local cargo, Bash, ssh, rsync, and logzero. No daemon is started or stopped.
+Requires ssh localhost already trusted, same user/filesystem, remote rsync/gzip,
+and local cargo, Bash, ssh, rsync, gzip, and logzero. No daemon is started or stopped.
 All data and wrappers live in a logged /tmp/vimdir-sftp-localhost-* directory,
 removed even after failure. OpenSSH consumes existing config/keys; this script
 never reads private keys or changes SSH configuration/known-host files.
@@ -43,7 +43,7 @@ def write(path: Path, text: str) -> None:
 
 
 async def main() -> int:
-    for executable in ("ssh", "rsync", "bash", "cargo"):
+    for executable in ("ssh", "rsync", "gzip", "bash", "cargo"):
         if shutil.which(executable) is None:
             logger.warning("SKIP: %s missing", executable)
             return 0
@@ -60,7 +60,7 @@ async def main() -> int:
             logger.info("Checking ssh localhost user and shared fixture %s", sentinel)
             # Prove localhost resolves to this user and filesystem before any
             # mutation test. No private keys/configuration are inspected here.
-            remote_check = f"cat -- {shlex.quote(str(sentinel))} && id -u && command -v rsync >/dev/null"
+            remote_check = f"cat -- {shlex.quote(str(sentinel))} && id -u && command -v rsync >/dev/null && command -v gzip >/dev/null"
             process = await asyncio.create_subprocess_exec(
                 "/usr/bin/ssh",
                 *SSH_OPTIONS,
@@ -70,7 +70,7 @@ async def main() -> int:
             )
             stdout, _ = await asyncio.wait_for(process.communicate(), 15)
             assert process.returncode == 0, (
-                "Passwordless, already-trusted ssh localhost and remote rsync are required"
+                "Passwordless, already-trusted ssh localhost and remote rsync/gzip are required"
             )
             assert stdout == f"{token}\n{os.getuid()}\n".encode(), (
                 "localhost must reach the same user and shared /tmp filesystem"
@@ -101,9 +101,10 @@ async def main() -> int:
                 "test",
                 "--locked",
                 "--offline",
-                "sftp_remote_round_trip_sync_and_mutations",
+                "sftp_remote_",
                 "--",
                 "--ignored",
+                "--test-threads=1",
                 "--nocapture",
             )
             logger.info("Reading unchanged outer sentinel %s", sentinel)
@@ -111,7 +112,7 @@ async def main() -> int:
                 "Remote operations escaped the selected sync directories"
             )
             logger.info(
-                "PASS: localhost SFTP/rsync round trip, cancellation, mutations, directory browsing and sync options"
+                "PASS: localhost SFTP/rsync round trip, cancellation, mutations, directory browsing, sync options and remote preview"
             )
         finally:
             logger.info("Removing localhost fixture %s", fixture)

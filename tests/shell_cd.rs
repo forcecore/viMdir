@@ -4654,3 +4654,251 @@ fn sftp_absent_server_fails_without_changing_files() -> Result<()> {
     session.finish()?;
     Ok(())
 }
+
+#[test]
+#[ignore = "Run through tests/sftp_e2e.py or tests/sftp_localhost.py"]
+fn sftp_remote_previews_use_compressed_private_files_and_cleanup() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture =
+        PathBuf::from(std::env::var_os("VIMDIR_SFTP_FIXTURE").context("Use an SFTP test runner")?);
+    let host = std::env::var("VIMDIR_SFTP_TEST_HOST").unwrap_or_else(|_| "vimdir-e2e".into());
+    let local = fixture.join("preview-local");
+    let remote = fixture.join("preview-remote");
+    let bin = local.join("bin");
+    let temporary = fixture.join("t");
+    fs::create_dir(&temporary)?;
+    eprintln!(
+        "Writing preview fixtures {} and {}",
+        local.display(),
+        remote.display()
+    );
+    fs::create_dir_all(&bin)?;
+    fs::create_dir(&remote)?;
+    let name = "source ' $(touch PWNED) 한글.txt";
+    let source = remote.join(name);
+    fs::write(&source, b"remote preview ground truth\n")?;
+    fs::write(remote.join("keep.txt"), b"negative control")?;
+    let boundary = remote.join("boundary.bin");
+    File::create(&boundary)?.set_len(10_000_000)?;
+    let growing = remote.join("growing.bin");
+    fs::write(&growing, b"initially small")?;
+    for (program, text) in [
+        (
+            "pager",
+            r#"#!/bin/sh
+set -eu
+printf '%s' "$1" > "$PREVIEW_TEST_ROOT/cache-path"
+cat -- "$1" > "$PREVIEW_TEST_ROOT/payload"
+pwd -P > "$PREVIEW_TEST_ROOT/viewer-cwd"
+printf 'REMOTE_PAGER_READY\n'
+IFS= read -r response
+"#
+            .to_string(),
+        ),
+        (
+            "gzip",
+            r#"#!/bin/sh
+if [ -f "$PREVIEW_TEST_ROOT/missing-local" ]; then
+    printf 'gzip unavailable locally\n' >&2
+    exit 127
+fi
+exec /usr/bin/gzip "$@"
+"#
+            .to_string(),
+        ),
+        (
+            "ssh",
+            format!(
+                r#"#!/bin/sh
+for argument do
+    case "$argument" in
+        "gzip -c -- "*)
+            printf 'download\n' >> "$PREVIEW_TEST_ROOT/downloads"
+            if [ -f "$PREVIEW_TEST_ROOT/slow" ]; then
+                printf ready > "$PREVIEW_TEST_ROOT/started"
+                exec /bin/sleep 30
+            fi
+            if [ -f "$PREVIEW_TEST_ROOT/missing-remote" ]; then
+                printf 'gzip unavailable remotely\n' >&2
+                exit 127
+            fi
+            ;;
+    esac
+done
+exec {} "$@"
+"#,
+                shlex::try_quote(fixture.join("bin/ssh").to_str().unwrap())?
+            ),
+        ),
+    ] {
+        fs::write(bin.join(program), text)?;
+        fs::set_permissions(bin.join(program), fs::Permissions::from_mode(0o700))?;
+    }
+    let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").context("PATH missing")?,
+    )))?;
+    let marker = fixture.join("preview-shell-cwd");
+    let pager = bin.join("pager");
+    let mut session = Session::launch_with_env(
+        "/bin/bash",
+        &local,
+        &marker,
+        &path,
+        &[
+            ("TMPDIR", temporary.as_os_str()),
+            ("PAGER", pager.as_os_str()),
+            ("PREVIEW_TEST_ROOT", local.as_os_str()),
+        ],
+    )?;
+    let start = session.output.len();
+    session.terminal.write_all(b"s")?;
+    session.wait_for(start, b"SFTP: SSH alias")?;
+    session
+        .terminal
+        .write_all(format!("{host} '{}'\r", remote.display()).as_bytes())?;
+    session.wait_for(start, b"boundary.bin")?;
+    let select = |session: &mut Session, query: &str| -> Result<()> {
+        let start = session.output.len();
+        session
+            .terminal
+            .write_all(format!("/{query}\r").as_bytes())?;
+        session.wait_for(start, b"[NORMAL]")?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            session.pump()?;
+            let screen = session.screen.screen().contents();
+            if !screen.contains("reading dir") && screen.contains(query) {
+                return Ok(());
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "Remote search did not finish: {screen}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    select(&mut session, "source")?;
+    session.terminal.write_all(b" ")?;
+    session.wait_for(0, b"1 marked")?;
+    for key in [b"\x1bOR".as_slice(), b"\r"] {
+        let start = session.output.len();
+        session.terminal.write_all(key)?;
+        session.wait_for(start, b"REMOTE_PAGER_READY")?;
+        let cache_path = PathBuf::from(fs::read_to_string(local.join("cache-path"))?);
+        let cache = cache_path.parent().unwrap().parent().unwrap().to_path_buf();
+        eprintln!("Reading preview cache {}", cache.display());
+        ensure!(
+            cache_path.file_name() == Some(std::ffi::OsStr::new(name)),
+            "Preview lost filename"
+        );
+        ensure!(
+            fs::read(local.join("payload"))? == fs::read(&source)?,
+            "Viewer received wrong content"
+        );
+        ensure!(
+            fs::read(cache.join("download.gz"))?[..2] == [0x1f, 0x8b],
+            "Transfer was not gzip"
+        );
+        ensure!(
+            fs::metadata(&cache)?.permissions().mode() & 0o777 == 0o700,
+            "Cache is not private"
+        );
+        ensure!(
+            fs::read_to_string(local.join("viewer-cwd"))? == format!("{}\n", local.display()),
+            "Viewer cwd changed"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, b"F12Menu")?;
+        ensure!(!cache.exists(), "Viewer left temporary files");
+        session.wait_for(start, b"1 marked")?;
+    }
+    let downloads = fs::read(local.join("downloads"))?;
+    for query in ["boundary", "growing"] {
+        select(&mut session, query)?;
+        if query == "growing" {
+            File::options()
+                .write(true)
+                .open(&growing)?
+                .set_len(10_000_000)?;
+        }
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1bOR")?;
+        session.wait_for(start, b"Remote preview refused")?;
+        session.wait_for(start, b"10,000,000 bytes")?;
+        ensure!(
+            fs::read(local.join("downloads"))? == downloads,
+            "Oversized preview started download"
+        );
+        let dismissed = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(dismissed, b"[NORMAL]")?;
+    }
+    select(&mut session, "source")?;
+    for flag in ["missing-remote", "missing-local"] {
+        fs::write(local.join(flag), b"enabled")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1bOR")?;
+        session.wait_for(start, b"Remote operation failed")?;
+        session.wait_for(start, b"gzip unavailable")?;
+        let dismissed = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(dismissed, b"[NORMAL]")?;
+        fs::remove_file(local.join(flag))?;
+    }
+    fs::write(local.join("slow"), b"enabled")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1bOR")?;
+    session.wait_for(start, b"Downloading remote preview")?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !local.join("started").exists() {
+        ensure!(
+            Instant::now() < deadline,
+            "Download never started; cancellation check would be vacuous"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let dismissed = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(dismissed, b"[NORMAL]")?;
+    session.wait_for(start, b"Remote operation cancelled")?;
+    fs::remove_file(local.join("slow"))?;
+    fs::remove_file(&pager)?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1bOR")?;
+    session.wait_for(start, b"Operation failed")?;
+    session.wait_for(start, b"Pager")?;
+    let dismissed = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(dismissed, b"[NORMAL]")?;
+    ensure!(
+        fs::read(&source)? == b"remote preview ground truth\n",
+        "Preview modified source"
+    );
+    ensure!(
+        fs::read(remote.join("keep.txt"))? == b"negative control",
+        "Unselected file changed"
+    );
+    ensure!(
+        !local.join("PWNED").exists() && !remote.join("PWNED").exists(),
+        "Filename was executed"
+    );
+    session.finish()?;
+    for entry in fs::read_dir(&temporary)? {
+        let path = entry?.path();
+        ensure!(
+            !path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("vimdir-preview-"),
+            "Preview failure or cancellation leaked {}",
+            path.display()
+        );
+    }
+    ensure!(
+        fs::read_to_string(marker)? == format!("{}\n", local.display()),
+        "Preview changed shell cwd"
+    );
+    Ok(())
+}
