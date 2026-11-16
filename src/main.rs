@@ -1,4 +1,5 @@
 mod app;
+mod config;
 mod files;
 mod listing;
 mod tree;

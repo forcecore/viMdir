@@ -12,6 +12,8 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm_0
 chrono = "0.4"
 libc = "0.2"
 shlex = "2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde-saphyr = "2.1.1"
 
 [dev-dependencies]
 vt100 = "0.18"

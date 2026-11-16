@@ -51,7 +51,7 @@ FILES AND COMMANDS
   r / F2 / Alt+R      Rename current entry
   d / Delete / F8     Move current/marked entries to trash
   D / Shift+Delete    Permanently delete, with explicit confirmation
-  F3 / Alt+V          View file with $PAGER, or less
+  F3 / Alt+V          View by extension config, or $PAGER / less
   F4                  Edit with $EDITOR (executable path), or vi
   F5 / Ctrl+R         Refresh
   F7                  Create directory
@@ -102,10 +102,11 @@ MCD
   Dot-directories included; symlinks excluded to prevent cycles
 
 FILE VIEWING
-  F3 / Enter          Open file in $PAGER (default: less)
+  F3 / Enter          Use configured extension viewer, or $PAGER / less
   Viewer controls     Use the pager's own keys; q exits less
   On pager exit       Return immediately, preserving cursor and marks
   LESSOPEN/lesspipe    Optional external format previews
+  config.yaml         ~/.config/vimdir/config.yaml: viewers, command lists, $path
 
 INTERNAL HELP / INFORMATION
   j/k / arrows        Scroll; PgUp/PgDn; g/G first/last line

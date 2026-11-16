@@ -1,4 +1,5 @@
 use crate::{
+    config::Config,
     files::{self, Entry, Sort},
     listing::{Reader, Request},
     tree::{Command as TreeCommand, Tree},
@@ -17,6 +18,7 @@ use std::{
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -175,6 +177,7 @@ pub struct App {
     pub modal: Option<Modal>,
     pub quit: bool,
     pub log_path: PathBuf,
+    config: Arc<Config>,
     pub limited: bool,
     pub search_results: bool,
     reader: Reader,
@@ -188,7 +191,7 @@ pub struct App {
 }
 
 impl App {
-    fn new(cwd: PathBuf, log_path: PathBuf) -> Self {
+    fn new(cwd: PathBuf, log_path: PathBuf, config: Arc<Config>) -> Self {
         Self {
             cwd,
             entries: Vec::new(),
@@ -204,6 +207,7 @@ impl App {
             modal: None,
             quit: false,
             log_path,
+            config,
             limited: false,
             search_results: false,
             reader: Reader::new(),
@@ -640,26 +644,32 @@ impl App {
         if !fs::metadata(&path)?.is_file() {
             bail!("Select a regular file to view");
         }
-        let pager = match std::env::var("PAGER") {
-            Ok(value) => value,
-            Err(std::env::VarError::NotPresent) => "less".into(),
-            Err(err) => return Err(err).context("PAGER must contain valid UTF-8"),
+        let (mut command, kind) = if let Some(command) = self.config.viewer_for(&path) {
+            (command, "Viewer")
+        } else {
+            let pager = match std::env::var("PAGER") {
+                Ok(value) => value,
+                Err(std::env::VarError::NotPresent) => "less".into(),
+                Err(err) => return Err(err).context("PAGER must contain valid UTF-8"),
+            };
+            let words = shlex::split(&pager).context("Invalid PAGER: unmatched quote or escape")?;
+            let (program, args) = words
+                .split_first()
+                .filter(|(program, _)| !program.is_empty())
+                .context("PAGER must name a program, for example less or less -R")?;
+            let mut command = Command::new(program);
+            command.args(args).arg(&path);
+            (command, "Pager")
         };
-        let words = shlex::split(&pager).context("Invalid PAGER: unmatched quote or escape")?;
-        let (program, args) = words
-            .split_first()
-            .filter(|(program, _)| !program.is_empty())
-            .context("PAGER must name a program, for example less or less -R")?;
-        let mut command = Command::new(program);
-        command.args(args).arg(&path);
-        let is_less = Path::new(program)
+        let program = command.get_program().to_os_string();
+        let is_less = Path::new(&program)
             .file_name()
             .is_some_and(|name| name == "less");
         let intro = is_less.then_some(
             "less: q = return to vimdir.\nBinary-file question [y/N] (if asked):\n  y + Enter = view; n + Enter or Enter alone = cancel (default No)."
         );
         let status = self.run_external(terminal, &mut command, ReturnToBrowser::Immediately { intro })
-            .with_context(|| format!("Pager {program:?} failed; check that it is installed and PAGER is configured correctly"))?;
+            .with_context(|| format!("{kind} {program:?} failed; check that it is installed and the viewer configuration or PAGER is correct"))?;
         if status.success() {
             return Ok(());
         }
@@ -670,7 +680,7 @@ impl App {
             files::trace(&format!("[VIMDIR-7] {}", self.status), &path)?;
             return Ok(());
         }
-        bail!("Pager {program:?} exited with {status}")
+        bail!("{kind} {program:?} exited with {status}")
     }
 
     fn shell_command(&mut self, terminal: &mut Screen, text: &str) -> Result<()> {
@@ -886,7 +896,7 @@ eval "$1""#;
 
     fn open_destination_browser(&mut self, mut input: InputDialog) -> Result<()> {
         let result = self.destination_start(&input.text).and_then(|path| {
-            let mut browser = Self::new(path, self.log_path.clone());
+            let mut browser = Self::new(path, self.log_path.clone(), self.config.clone());
             browser.hidden = self.hidden;
             browser.sort = self.sort;
             browser.reverse = self.reverse;
@@ -1706,7 +1716,8 @@ pub fn run() -> Result<()> {
         Some(path) => files::current_directory()?.join(path),
         None => files::current_directory()?,
     };
-    let mut app = App::new(cwd, log_path.clone());
+    let config = Arc::new(Config::load()?);
+    let mut app = App::new(cwd, log_path.clone(), config);
     app.refresh()?;
     enable_raw_mode()?;
     let guard = TerminalGuard;
