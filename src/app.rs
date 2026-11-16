@@ -3,7 +3,7 @@ use crate::{
     config::Config,
     files::{self, Entry, Sort},
     listing::{Reader, Request},
-    remote::{Direction, Job as RemoteJob, Progress, Remote, SyncDialog, Task, Transfer},
+    remote::{Direction, Job as RemoteJob, Progress, Remote, SyncDialog, SyncRun, Task, Transfer},
     tree::{Command as TreeCommand, Tree},
     ui,
 };
@@ -324,13 +324,16 @@ impl App {
                 match progress {
                     Progress::Item(path) => self.status = path.display().to_string(),
                     Progress::Done(result) => {
-                        completion = Some(result);
+                        completion = Some((
+                            result,
+                            job.cancel.load(std::sync::atomic::Ordering::Relaxed),
+                        ));
                         break;
                     }
                 }
             }
         }
-        if let Some(result) = completion {
+        if let Some((result, cancelled)) = completion {
             self.job = None;
             self.refresh()?;
             if let Some(peer) = &mut self.peer {
@@ -343,7 +346,12 @@ impl App {
                         &format!("[VIMDIR-10] Remote operation failed: {error:#}"),
                         &self.cwd,
                     )?;
-                    self.view("Remote operation failed".into(), format!("[VIMDIR-10] {error:#}\n\nPartial work may remain; sources are preserved on copy failures.\n\nLog: {}\n\nEsc to return", self.log_path.display()));
+                    if cancelled {
+                        self.status =
+                            "Remote operation cancelled; partial work may remain (see log)".into();
+                    } else {
+                        self.view("Remote operation failed".into(), format!("[VIMDIR-10] {error:#}\n\nPartial work may remain; sources are preserved on copy failures.\n\nLog: {}\n\nEsc to return", self.log_path.display()));
+                    }
                 }
             }
         }
@@ -564,6 +572,9 @@ impl App {
                 }
                 let destination = self.path(&text)?;
                 if self.remote.is_some() {
+                    if matches!(action, Action::Copy) {
+                        bail!("Use c to copy to the other pane");
+                    }
                     let task = if matches!(action, Action::Rename) {
                         Task::Rename(vec![(self.pending[0].clone(), destination)])
                     } else {
@@ -1000,7 +1011,8 @@ eval "$vimdir_shell_command""#;
         command: &mut Command,
         return_to: ReturnToBrowser,
     ) -> Result<ExitStatus> {
-        files::trace("RUN external command in", &self.cwd)?;
+        let local_directory = self.local_cwd().to_path_buf();
+        files::trace("RUN external command in", &local_directory)?;
         disable_raw_mode()?;
         execute!(io::stdout(), LeaveAlternateScreen)?;
         let result = (|| {
@@ -1009,8 +1021,8 @@ eval "$vimdir_shell_command""#;
                 io::stderr().flush()?;
             }
             command
-                .current_dir(&self.cwd)
-                .env("PWD", &self.cwd)
+                .current_dir(&local_directory)
+                .env("PWD", &local_directory)
                 .status()
         })();
         let pause = match return_to {
@@ -1308,7 +1320,9 @@ eval "$vimdir_shell_command""#;
         }
         if self.remote.is_some()
             && self.modal.is_none()
-            && matches!(key.code, K::Char('!' | 'C' | 'x') | K::F(4) | K::F(12))
+            && (matches!(key.code, K::F(4) | K::F(12))
+                || (!key.modifiers.intersects(M::ALT | M::CONTROL)
+                    && matches!(key.code, K::Char('!' | 'C' | 'x'))))
         {
             self.status = "This action is available on the local side only".into();
             return Ok(());
@@ -1388,7 +1402,14 @@ eval "$vimdir_shell_command""#;
                         K::Enter => {
                             let preview = dialog.cursor == 5;
                             let remote = self.connection()?;
-                            let mut command = remote.rsync(&dialog, preview)?;
+                            let mut command = remote.rsync(
+                                &dialog,
+                                if preview {
+                                    SyncRun::Preview
+                                } else {
+                                    SyncRun::Apply
+                                },
+                            )?;
                             files::trace(
                                 &format!(
                                     "{} rsync {}",

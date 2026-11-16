@@ -1,4 +1,4 @@
-//! One directory reader for the process. Requests coalesce per browser, and
+//! One shared local reader and an isolated reader per SFTP connection. Requests coalesce per browser, and
 //! cancelled reads stop between filesystem calls. A stalled mount cannot spawn
 //! an unbounded number of threads or retain unbounded directory listings.
 use crate::{

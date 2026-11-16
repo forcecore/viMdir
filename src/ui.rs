@@ -67,7 +67,7 @@ FILES AND COMMANDS
   q / Ctrl+Q / Alt+X  Exit to shell in this directory*
   Ctrl+Z              Suspend; use shell fg to resume
   . / Ctrl+H / Alt+Z  Toggle hidden files
-  Alt+1..6            Number of columns
+  Alt+1/2/6           Local column count; disabled in SFTP mode
   Alt+N/E/S/T         Sort by name/extension/size/modified
   Alt+-              Reverse sort
 
@@ -125,7 +125,21 @@ falls back to permanent deletion. Copy/move failures can leave partial
 work; inspect the error and operation log. Cross-filesystem moves ask
 before copying and removing sources; Y then Enter approves, Esc cancels.
 Archive viewing uses your configured viewer; extraction uses Ark.
-FTP/SFTP and DOS execution are not implemented. F11 has no binding.";
+SFTP
+  s                   Connect: SSH alias [remote directory]; s disconnects
+  Tab                 Switch Local / Remote focus; each side keeps its marks
+  c                   Confirm copy from focused side to other directory
+  r / m / F7          Rename / move within the active side / mkdir
+  D                   Confirm permanent removal; remote trash is unavailable
+  R                   Highlight a folder on both sides, then sync contents
+  Rsync defaults      -a -u -z on; --delete-delay off; Cancel selected
+  Rsync dialog        Up/Down or Tab: field; Space/Left/Right: toggle
+  Preview             rsync dry run; Enter returns to the unchanged dialog
+  Transfer            Byte progress; Esc cancels; partial work can remain
+  SSH                 Uses OpenSSH config, keys, agent, host aliases and jump hosts
+  Remote limitations  View/edit, shell, Ark, MCD and the command menu are local only
+
+FTP and DOS execution are not implemented. F11 has no binding.";
 
 fn base() -> Style {
     Style::default().fg(WHITE).bg(BLUE)
@@ -1081,7 +1095,7 @@ fn draw_transfer(frame: &mut Frame, area: Rect, transfer: &Transfer, host: &str)
     let popup = centered(
         area,
         area.width.saturating_sub(4).min(96),
-        10.min(area.height.saturating_sub(2)),
+        13.min(area.height.saturating_sub(2)),
     );
     frame.render_widget(Clear, popup);
     let block = Block::default()
@@ -1111,7 +1125,40 @@ fn draw_transfer(frame: &mut Frame, area: Rect, transfer: &Transfer, host: &str)
         .map(|path| path.display().to_string())
         .collect::<Vec<_>>()
         .join("\n");
-    frame.render_widget(Paragraph::new(format!("Copy {} entries? {direction}\nSource: {source}\n{names}\nDestination: {destination}\nExisting entries will be refused.\n\n{}   Y/N then Enter · Esc cancels", transfer.paths.len(), if transfer.confirm { "[ Yes ]   No" } else { "  Yes   [ No ]" })).wrap(ratatui::widgets::Wrap { trim: false }).style(base()), inner);
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(2),
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+    for (row, text) in [
+        format!("Copy {} entries? {direction}", transfer.paths.len()),
+        format!("Source: {source}"),
+        names,
+        format!("Destination: {destination}"),
+        "Existing entries will be refused.".into(),
+        format!(
+            "{}   Y/N then Enter · Esc cancels",
+            if transfer.confirm {
+                "[ Yes ]   No"
+            } else {
+                "  Yes   [ No ]"
+            }
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        frame.render_widget(
+            Paragraph::new(text)
+                .wrap(ratatui::widgets::Wrap { trim: false })
+                .style(base()),
+            rows[row],
+        );
+    }
 }
 
 fn draw_sync(frame: &mut Frame, area: Rect, dialog: &SyncDialog, host: &str) {

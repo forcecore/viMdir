@@ -47,6 +47,11 @@ pub enum Direction {
     Download,
 }
 
+pub enum SyncRun {
+    Preview,
+    Apply,
+}
+
 pub struct SyncDialog {
     pub local: PathBuf,
     pub remote: PathBuf,
@@ -84,11 +89,17 @@ pub struct Job {
 struct Reporter {
     sender: SyncSender<Progress>,
     bytes: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl Reporter {
-    fn item(&self, path: PathBuf) {
+    fn item(&self, path: PathBuf) -> Result<()> {
+        ensure!(
+            !self.cancel.load(Ordering::Relaxed),
+            "Operation cancelled; partial work may remain"
+        );
         let _ = self.sender.try_send(Progress::Item(path)); // Progress may coalesce; completion is delivered reliably.
+        Ok(())
     }
 }
 
@@ -304,6 +315,7 @@ impl Remote {
         let reporter = Reporter {
             sender: tx.clone(),
             bytes: bytes.clone(),
+            cancel: signal.clone(),
         };
         std::thread::Builder::new().name("sftp-operation".into()).spawn(move || {
             let result = remote.runtime.block_on(async {
@@ -346,6 +358,7 @@ impl Remote {
                 };
                 tokio::pin!(operation);
                 loop {
+                    ensure!(!signal.load(Ordering::Relaxed), "Operation cancelled; partial work may remain");
                     tokio::select! {
                         result = &mut operation => return result,
                         _ = tokio::time::sleep(Duration::from_millis(50)) => {
@@ -381,7 +394,7 @@ impl Remote {
                 depth < 512,
                 "Directory nesting exceeds transfer depth limit"
             );
-            progress.item(source.into());
+            progress.item(source.into())?;
             self.trace("READ copy source", source)?;
             self.trace("WRITE copy destination", target)?;
             match direction {
@@ -504,7 +517,7 @@ impl Remote {
                 "Directory nesting exceeds deletion depth limit"
             );
             self.trace("REMOVE SFTP entry", path)?;
-            progress.item(path.into());
+            progress.item(path.into())?;
             let meta = self.sftp.fs().symlink_metadata(path).await?;
             if meta
                 .file_type()
@@ -536,7 +549,7 @@ impl Remote {
     // Use standard SFTP v3 RENAME for its no-replacement contract instead.
     async fn rename_no_replace(&self, source: &Path, target: &Path) -> Result<()> {
         let mut child = tokio::process::Command::new("ssh")
-            .args(["-T", "-S"])
+            .args(["-T", "-o", "BatchMode=yes", "-S"])
             .arg(&self.control)
             .args(["-s", "--", &self.host, "sftp"])
             .stdin(Stdio::piped())
@@ -575,7 +588,7 @@ impl Remote {
         Ok(())
     }
 
-    pub fn rsync(&self, dialog: &SyncDialog, preview: bool) -> Result<Command> {
+    pub fn rsync(&self, dialog: &SyncDialog, run: SyncRun) -> Result<Command> {
         let mut command = Command::new("rsync");
         command.args(["--secluded-args", "--itemize-changes", "--info=progress2"]);
         if dialog.archive {
@@ -592,7 +605,7 @@ impl Remote {
         if dialog.delete {
             command.arg("--delete-delay");
         }
-        if preview {
+        if matches!(run, SyncRun::Preview) {
             command.arg("--dry-run");
         }
         let shell = shlex::try_join([
@@ -600,9 +613,16 @@ impl Remote {
             "-S",
             self.control.to_str().context("Invalid SSH control path")?,
         ])?;
-        command.args(["-e", &shell, "--"]);
+        // rsync expands remote-source glob patterns even with --secluded-args.
+        // Change directory using a quoted remote shell word, then transfer ./.
+        let path = dialog
+            .remote
+            .to_str()
+            .context("Rsync requires a UTF-8 remote directory; use SFTP copy for other names")?;
+        let remote_program = format!("cd -- {} && exec rsync", shlex::try_quote(path)?);
+        command.args(["--rsync-path", &remote_program, "-e", &shell, "--"]);
         let local = dialog.local.join("");
-        let remote = format!("{}:{}", self.host, dialog.remote.join("").display());
+        let remote = format!("{}:./", self.host);
         match dialog.direction {
             Direction::Upload => {
                 command.arg(local).arg(remote);
