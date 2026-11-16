@@ -7,7 +7,7 @@ use std::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
     sync::Mutex,
     time::SystemTime,
@@ -74,6 +74,42 @@ pub struct Listing {
     pub limited: bool,
 }
 
+/// Resolve navigation dots lexically, retaining symlink names just like `cd -L`.
+/// This is for browsing paths; mutation safety checks still canonicalize paths.
+pub fn logical_path(path: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() {
+        bail!("Directory path must be absolute: {}", path.display());
+    }
+    let mut logical = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                logical.pop();
+            }
+            Component::CurDir => {}
+            other => logical.push(other.as_os_str()),
+        }
+    }
+    Ok(logical)
+}
+
+pub fn current_directory() -> Result<PathBuf> {
+    let physical = std::env::current_dir()?;
+    let Some(pwd) = std::env::var_os("PWD").map(PathBuf::from) else {
+        return Ok(physical);
+    };
+    // PWD is advisory shell state. Trust its spelling only if it names our actual cwd.
+    trace("READ shell PWD", &pwd)?;
+    if pwd.is_absolute() {
+        let logical = logical_path(&pwd)?;
+        if fs::canonicalize(&logical).is_ok_and(|p| p == physical) {
+            return Ok(logical);
+        }
+    }
+    trace("IGNORE stale shell PWD", &pwd)?;
+    Ok(physical)
+}
+
 pub fn list(
     path: &Path,
     hidden: bool,
@@ -83,8 +119,8 @@ pub fn list(
     cancelled: impl Fn() -> bool,
 ) -> Result<Listing> {
     trace("READ directory", path)?;
-    let canonical = path.canonicalize()?;
-    let path = canonical.as_path();
+    let logical = logical_path(path)?;
+    let path = logical.as_path();
     let mut entries = Vec::new();
     let mut limited = false;
     let pattern = query.to_lowercase();
@@ -153,7 +189,7 @@ pub fn list(
         );
     }
     Ok(Listing {
-        path: canonical,
+        path: logical,
         entries,
         limited,
     })

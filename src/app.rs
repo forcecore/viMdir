@@ -649,7 +649,8 @@ impl App {
         drop(file);
         // A separate file keeps command output intact and preserves newlines in paths.
         // EXIT also runs for failed commands and explicit `exit` in Bash/Zsh/POSIX shells.
-        let script = r#"trap 'vimdir_exit_status=$?; trap - EXIT; command pwd -P > "$VIMDIR_CWD_FILE" || exit 125; exit "$vimdir_exit_status"' EXIT
+        let script = r#"trap 'vimdir_exit_status=$?; trap - EXIT; command pwd -L > "$VIMDIR_CWD_FILE" || exit 125; exit "$vimdir_exit_status"' EXIT
+cd -L -- "$VIMDIR_LOGICAL_CWD" || exit
 if [ "${VIMDIR_PREVIOUS_CWD+x}" = x ]; then
     OLDPWD=$VIMDIR_PREVIOUS_CWD
     export OLDPWD
@@ -671,7 +672,8 @@ eval "$1""#;
             .arg(script)
             .arg("vimdir-shell")
             .arg(text)
-            .env("VIMDIR_CWD_FILE", &handoff);
+            .env("VIMDIR_CWD_FILE", &handoff)
+            .env("VIMDIR_LOGICAL_CWD", &self.cwd);
         command.env_remove("VIMDIR_PREVIOUS_CWD");
         let previous = self
             .back
@@ -708,7 +710,10 @@ eval "$1""#;
         disable_raw_mode()?;
         execute!(io::stdout(), LeaveAlternateScreen)?;
         files::trace("RUN external command in", &self.cwd)?;
-        let result = command.current_dir(&self.cwd).status();
+        let result = command
+            .current_dir(&self.cwd)
+            .env("PWD", &self.cwd)
+            .status();
         eprint!("\nPress Enter to return to vimdir...");
         io::stderr().flush()?;
         let mut line = String::new();
@@ -780,10 +785,10 @@ eval "$1""#;
     }
 
     fn destination_start(&self, text: &str) -> Result<PathBuf> {
-        let mut path = self.path(text)?;
+        let mut path = files::logical_path(&self.path(text)?)?;
         loop {
             match fs::metadata(&path) {
-                Ok(meta) if meta.is_dir() => return Ok(path.canonicalize()?),
+                Ok(meta) if meta.is_dir() => return Ok(path),
                 Ok(_) => {}
                 Err(err)
                     if matches!(
@@ -1638,11 +1643,10 @@ pub fn run() -> Result<()> {
     }
     let log_path = files::init_log()?;
     eprintln!("vimdir log: {}", log_path.display());
-    let initial = start.unwrap_or(std::env::current_dir()?);
-    let cwd = if initial.is_absolute() {
-        initial
-    } else {
-        std::env::current_dir()?.join(initial)
+    let cwd = match start {
+        Some(path) if path.is_absolute() => path,
+        Some(path) => files::current_directory()?.join(path),
+        None => files::current_directory()?,
     };
     let mut app = App::new(cwd, log_path.clone());
     app.refresh()?;

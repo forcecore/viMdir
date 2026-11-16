@@ -42,6 +42,10 @@ pub enum Command {
 
 impl Tree {
     pub fn open(cwd: &Path) -> Result<Self> {
+        // MCD intentionally excludes symlinks; locate the physical branch when
+        // the file browser was entered through a logical symlink path.
+        files::trace("READ MCD location", cwd)?;
+        let cwd = cwd.canonicalize()?;
         let mut tree = Self {
             nodes: vec![Node {
                 path: PathBuf::from("/"),
