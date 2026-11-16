@@ -54,6 +54,7 @@ are invoked at runtime for the corresponding actions:
 | F3 / Enter / Alt+V / menu View | `$PAGER`, or `less` when unset |
 | F4 edit | `$EDITOR`, or `vi` when unset |
 | Trash | `gio`, as described below |
+| `x` Extract here | `ark` (Qt/KDE runtime dependencies; no Rust bindings) |
 | Shell commands | `$SHELL`, or `/bin/sh` when unset |
 
 Install `less` (typically the `less` package) for default file viewing, or install
@@ -156,6 +157,7 @@ Typing in a dialog, command, shell input, or Search mode enters text normally.
 | `c` / Insert / Alt+C | Copy |
 | `m` / F6 / Alt+M | Move |
 | `r` / F2 / Alt+R | Rename current entry |
+| `x` | Extract current/marked archives here with Ark |
 | `d` / Delete / F8 / Alt+D | Move current/marked entries to trash |
 | `D` / Shift+Delete | Permanently delete with explicit confirmation |
 | `.` / Ctrl+H / Alt+Z | Toggle hidden files |
@@ -246,6 +248,31 @@ branch; cancelling it preserves the browser's logical path. The tree is rebuilt
 around the current directory on each opening; it does not scan the entire disk or maintain an on-disk index.
 A limit of 5,000 visible directories produces an explicit error if reached.
 Unreadable or vanished branches show an error inside MCD and keep the tree open.
+
+## Extract here
+
+Press **`x`** in the browser to extract the marked archives, or the highlighted
+archive if none are marked. Vimdir invokes the external program directly:
+
+```sh
+ark --batch --autodestination --autosubfolder ARCHIVE...
+```
+
+Ark supplies Dolphin's automatic-folder behavior: multiple top-level entries
+get an archive-named containing folder; a single file or a single top-level
+folder extracts directly beside the archive. Archive formats and any password,
+progress, collision, or extraction dialogs are handled by Ark. Select archives
+before invoking this action; vimdir does not maintain a separate format whitelist.
+
+Vimdir waits for Ark to exit, then refreshes the directory without an extra Enter
+prompt. Marks remain on surviving archive files. A nonzero exit is reported and
+partial extracted files may remain; inspect Ark's own messages as well. Vimdir
+does not delete the source archives. No target paths means no Ark invocation.
+
+If `ark` is not available on `PATH`, an **Ark required** alert asks you to install
+it. Ark is a runtime dependency for this shortcut; there are no new Cargo or
+system-library build requirements. `x` remains ordinary text in Search and input
+modes and is disabled in the navigation-only F9 chooser.
 
 ## File operations
 
@@ -416,6 +443,9 @@ navigation keeps the previous cwd and history; cancelled results are discarded.
 question was declined or that the file could not be read. Check the file path
 and permissions if you intended to view it; declining requires no action.
 
+`[VIMDIR-8]` means vimdir could not find the `ark` executable for Extract here.
+Install Ark and ensure `ark` is available on `PATH`, then retry `x`.
+
 This version implements local browsing, MCD, and file management. Archive
 browsing, FTP/SFTP, DOS execution, configurable program keys, and persistent
 settings are not implemented.
@@ -495,6 +525,12 @@ bare `$@`/`$1` macros and `$#`, deterministic ordering, prompt hints, cancellati
 copies, and cwd handoff. Filenames include spaces, quotes, Unicode, newlines,
 wildcards, shell metacharacters, and non-UTF-8 bytes. Unselected files and
 nonexecuted filename text provide negative controls.
+
+Extraction shortcut tests put a controlled Ark executable on `PATH` and verify
+flags, literal archive arguments, marked-file priority, directory refresh, retained
+marks, and nonzero/cancelled operation recovery. An isolated `PATH` with no Ark
+checks the install alert; Search/input/F9 and parent-entry cases are negative
+controls. Source files and final shell cwd are checked independently on disk.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.

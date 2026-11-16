@@ -3034,3 +3034,232 @@ fn shell_filename_arguments_cover_marks_copy_first_path_and_cancellation() -> Re
     fs::remove_dir_all(&fixture)?;
     result
 }
+
+#[test]
+fn extract_shortcut_passes_ark_flags_and_selected_paths() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!(
+        "vd-extract-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing extraction shortcut fixtures {}", root.display());
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        let bin = root.join("bin");
+        fs::create_dir(&bin)?;
+        let ark = bin.join("ark");
+        eprintln!("Writing controlled Ark executable {}", ark.display());
+        fs::write(
+            &ark,
+            r#"#!/bin/sh
+set -eu
+printf '%s\0' "$@" > "$ARK_RECORD/args"
+pwd -L > "$ARK_RECORD/cwd"
+printf 'ARK_RUNNING\n'
+IFS= read -r response
+if [ "$response" = cancel ]; then exit 9; fi
+printf 'extracted fixture' > "$ARK_RECORD/extracted.txt"
+"#,
+        )?;
+        fs::set_permissions(&ark, fs::Permissions::from_mode(0o700))?;
+        let search_path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+            &std::env::var_os("PATH").context("PATH missing")?,
+        )))?;
+        for (index, case) in ["cursor", "marked", "cancel"].into_iter().enumerate() {
+            let browser = root.join(case);
+            fs::create_dir(&browser)?;
+            let alpha = browser.join("alpha ' $(touch PWNED) 한글.zip");
+            let bravo = browser.join("bravo archive.tar.gz");
+            let keep = browser.join("keep.zip");
+            fs::write(&alpha, b"alpha archive fixture")?;
+            fs::write(&bravo, b"bravo archive fixture")?;
+            fs::write(&keep, b"unselected negative control")?;
+            let marker = root.join(format!("cwd-{index}"));
+            let mut session = Session::launch_with_env(
+                "/bin/bash",
+                &browser,
+                &marker,
+                &search_path,
+                &[("ARK_RECORD", browser.as_os_str())],
+            )?;
+            session.terminal.write_all(b"/alpha\r")?;
+            if case == "marked" {
+                session.terminal.write_all(b" /bravo\r /keep\r")?;
+            }
+            let start = session.output.len();
+            session.terminal.write_all(b"x")?;
+            session.wait_for(start, b"ARK_RUNNING")?;
+            eprintln!("Reading Ark arguments and cwd in {}", browser.display());
+            let args = fs::read(browser.join("args"))?;
+            let mut expected: Vec<u8> = b"--batch\0--autodestination\0--autosubfolder\0".to_vec();
+            expected.extend_from_slice(alpha.as_os_str().as_encoded_bytes());
+            expected.push(0);
+            if case == "marked" {
+                expected.extend_from_slice(bravo.as_os_str().as_encoded_bytes());
+                expected.push(0);
+            }
+            ensure!(
+                args == expected,
+                "Ark received incorrect flags or paths for {case}"
+            );
+            ensure!(
+                fs::read(browser.join("cwd"))? == format!("{}\n", browser.display()).as_bytes(),
+                "Ark ran in wrong directory"
+            );
+            let start = session.output.len();
+            session.terminal.write_all(if case == "cancel" {
+                b"cancel\r"
+            } else {
+                b"finish\r"
+            })?;
+            if case == "cancel" {
+                session.wait_for(start, b"Operation failed")?;
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b")?;
+                session.wait_for(start, b"[NORMAL]")?;
+                ensure!(
+                    !browser.join("extracted.txt").exists(),
+                    "Cancelled Ark job extracted files"
+                );
+            } else {
+                session.wait_for(start, b"extracted.txt")?;
+                ensure!(
+                    !session.output[start..]
+                        .windows(b"Press Enter to return".len())
+                        .any(|w| w == b"Press Enter to return"),
+                    "Extraction required an extra Enter"
+                );
+                if case == "marked" {
+                    ensure!(
+                        session.screen.screen().contents().contains("2 marked"),
+                        "Extraction cleared marks"
+                    );
+                }
+            }
+            session.finish()?;
+            eprintln!(
+                "Reading unchanged archives {} {} {}",
+                alpha.display(),
+                bravo.display(),
+                keep.display()
+            );
+            ensure!(
+                fs::read(&alpha)? == b"alpha archive fixture"
+                    && fs::read(&bravo)? == b"bravo archive fixture"
+                    && fs::read(&keep)? == b"unselected negative control",
+                "Extraction changed archive sources"
+            );
+            ensure!(
+                !browser.join("PWNED").exists(),
+                "Archive filename was evaluated as shell code"
+            );
+        }
+        Ok(())
+    })();
+    eprintln!("Removing extraction shortcut fixtures {}", root.display());
+    fs::remove_dir_all(&root)?;
+    result
+}
+
+#[test]
+fn extract_shortcut_alerts_for_missing_ark_and_does_not_run_in_other_modes() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!(
+        "vd-no-ark-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing missing Ark fixtures {}", root.display());
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        let bin = root.join("bin");
+        fs::create_dir(&bin)?;
+        // Keep shell-wrapper utilities, deliberately exclude every real Ark.
+        symlink("/usr/bin/mktemp", bin.join("mktemp"))?;
+        symlink("/usr/bin/rm", bin.join("rm"))?;
+        let source = root.join("archive.zip");
+        fs::write(&source, b"unchanged archive")?;
+        let marker = root.join("cwd");
+        let mut session = Session::launch_with_path("/bin/bash", &root, &marker, bin.as_os_str())?;
+        let start = session.output.len();
+        session.terminal.write_all(b"/x")?;
+        session.wait_for(start, b"[SEARCH]")?;
+        session.wait_for(start, b"No match: x")?;
+        ensure!(
+            !session.screen.screen().contents().contains("Ark required"),
+            "Search x triggered extraction"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"!EXTRACT_MODE_TEXT_x")?;
+        session.wait_for(start, b"[SHELL]")?;
+        session.wait_for(start, b"EXTRACT_MODE_TEXT_x")?;
+        ensure!(
+            !session.screen.screen().contents().contains("Ark required"),
+            "Shell input x triggered extraction"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.terminal.write_all(b"/archive\rc")?;
+        session.wait_for(0, b"[INPUT]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[20~")?;
+        session.wait_for(start, b"[DESTINATION]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"x")?;
+        session.wait_for(start, b"File actions are disabled")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[INPUT]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"ggx")?;
+        session.wait_for(start, b"Select an archive file")?;
+        ensure!(
+            !session.screen.screen().contents().contains("Ark required"),
+            "Parent entry was sent to Ark"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.terminal.write_all(b"/archive\r")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"x")?;
+        session.wait_for(start, b"Ark required")?;
+        session.wait_for(start, b"Install ark")?;
+        ensure!(
+            !session.output[start..]
+                .windows(b"Press Enter to return".len())
+                .any(|w| w == b"Press Enter to return"),
+            "Missing Ark waited for Enter"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.rename_current("renamed.zip")?;
+        session.finish()?;
+        eprintln!(
+            "Reading unchanged archive {} and cwd {}",
+            root.join("renamed.zip").display(),
+            marker.display()
+        );
+        ensure!(
+            fs::read(root.join("renamed.zip"))? == b"unchanged archive",
+            "Missing Ark damaged source or cursor"
+        );
+        ensure!(
+            fs::read(&marker)? == format!("{}\n", root.display()).as_bytes(),
+            "Missing Ark changed cwd"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing missing Ark fixtures {}", root.display());
+    fs::remove_dir_all(&root)?;
+    result
+}
