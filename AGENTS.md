@@ -55,4 +55,6 @@ Viewers use `$XDG_CONFIG_HOME/vimdir/config.yaml` (`~/.config` fallback); see `c
 
 Directory bookmarks persist under the same state root in `vimdir/bookmarks.yaml`; use atomic writes and the narrow process lock. Preserve separate local and resolved SSH `(user, host)` sets, logical paths, and bookmark access inside F9. `m` lists slots to save a folder, `'` lists saved folders to jump, and Move uses `M`/F6/Alt+M.
 
+Initial copy/move destination dialogs show occupied bookmarks only. Tab/Shift+Tab cycles the text field and bookmark rows without replacing typed text; Enter uses the focused destination. Load bookmarks from the destination scope: SSH user/host for uploads, local for downloads, active pane for moves. Keep SSH transfer confirmation after destination selection.
+
 Dim empty bookmark slots while preserving the selected-slot highlight. All a–z letters, including j/k/q, remain selectable bookmark names; use arrows/page keys/Home/End for list navigation. Delete in either list removes only the highlighted bookmark from the active scope; it must never delete the referenced folder. Keep the list open and its cursor valid after removal, including when the last bookmark is deleted.

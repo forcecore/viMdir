@@ -389,8 +389,9 @@ Tab is unbound in the local browser; Enter opens directories/files. Dialogs keep
 their own Tab navigation.
 
 **Copy (`c`, Insert, Alt+C):** marked entries in the focused pane are sources;
-without marks, the highlighted entry is used. The other pane's current directory
-is the destination. The confirmation shows direction, host, paths, and count;
+without marks, the highlighted entry is used. The destination dialog starts at
+the other pane's current directory; edit it or Tab to a destination bookmark,
+then press Enter. The confirmation shows direction, host, paths, and count;
 No is initially selected. Press **Y then Enter** to copy. Files, nested folders,
 and symbolic links are supported. Existing destinations are refused, including
 existing directories: copy does not merge trees. Sources and marks are preserved.
@@ -548,7 +549,14 @@ Operations apply to marked entries, or the current entry if nothing is marked.
 Rename always applies to the current entry. Copy/move accept an existing target
 directory, or a new filename for a single entry.
 
-In the copy/move destination field, type a path, press **F9** for a smaller
+The initial copy/move dialog lists saved folder bookmarks when available.
+**Tab / Shift+Tab** cycles through the text field and bookmark rows; **Up/Down**
+moves through the focused list. **Enter** uses the focused destination. Cycling
+preserves your typed path, and the text cursor appears only while editing it.
+SSH uploads show the destination SSH user's bookmarks; downloads show local
+bookmarks. Transfers still require confirmation after choosing a destination.
+
+In the local copy/move destination field, type a path, press **F9** for a smaller
 file-browser window, or press **F10** for MCD. Local choosers start at the typed
 directory, or its nearest existing parent if the full path does not exist.
 Relative paths and `~/` use the same rules as the text field.
