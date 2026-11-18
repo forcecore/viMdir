@@ -187,7 +187,7 @@ impl Command {
             Self::Refresh => ("Refresh", "F5 / Ctrl+R"),
             Self::Information => ("File information + optional type", "F9"),
             Self::Search => ("Search filenames", "/"),
-            Self::RecursiveFind => ("Recursive find (glob)", ":fd PATTERN"),
+            Self::RecursiveFind => ("Recursive find (glob; warns if empty)", ":fd PATTERN"),
             Self::FindErrors => ("Find errors", ""),
             Self::NextMatch => ("Next search match", "n"),
             Self::PreviousMatch => ("Previous search match", "N"),

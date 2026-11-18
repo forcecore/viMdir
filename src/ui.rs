@@ -109,6 +109,8 @@ RECURSIVE FIND (local / SSH)
   F5                  Rescan; successful mutations also refresh results
   Hidden / links      Respect hidden setting; never descend into symlink folders
   Completeness        LIMIT 5000 / stopped / errors mean partial results
+  No hits             Completed empty searches show a warning with one OK button
+                      Enter, Space, or Esc dismisses it
   F12 Find errors     Show failed paths; details also appear in the operation log
   Bounds              512 levels, 4096-byte paths; no gitignore filtering
   F9 chooser          Recursive find is not available inside destination browsing
@@ -436,6 +438,35 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let endpoint_label = app.endpoint_label();
     if let Some(modal) = &mut app.modal {
         match modal {
+            Modal::FindNoHits => {
+                let popup = centered(area, area.width.saturating_sub(4).min(60), 7);
+                frame.render_widget(Clear, popup);
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Double)
+                    .title(" Recursive find warning ")
+                    .style(base())
+                    .border_style(base().fg(Color::Yellow));
+                let inner = block.inner(popup);
+                frame.render_widget(block, popup);
+                let rows = Layout::vertical([
+                    Constraint::Length(2),
+                    Constraint::Length(1),
+                    Constraint::Min(0),
+                ])
+                .split(inner);
+                frame.render_widget(
+                    Paragraph::new("No hits found.")
+                        .style(base().fg(Color::Yellow))
+                        .alignment(ratatui::layout::Alignment::Center),
+                    rows[0],
+                );
+                frame.render_widget(
+                    Paragraph::new(Line::styled(" [ OK ] ", bar()))
+                        .alignment(ratatui::layout::Alignment::Center),
+                    rows[1],
+                );
+            }
             Modal::Bookmark(dialog) => draw_bookmarks(frame, area, dialog, &app.cwd),
             Modal::Connect(prompt) => draw_connection_prompt(frame, prompt),
             Modal::CloseRemote { confirm } => {

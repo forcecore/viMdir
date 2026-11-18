@@ -47,6 +47,7 @@ impl App {
             summary: Summary::default(),
             stopped: false,
             horizontal: 0,
+            no_hits_pending: false,
             resume_cursor: None,
             original,
         });
@@ -72,6 +73,7 @@ impl App {
         view.scan = None;
         // A failed replacement must retain collected hits as partial results.
         view.stopped = true;
+        view.no_hits_pending = false;
         let scan = Scan::start(crate::find::Request {
             root: self.cwd.clone(),
             pattern: pattern.clone(),
@@ -150,6 +152,7 @@ impl App {
     }
 
     pub(super) fn poll_find(&mut self) -> Result<()> {
+        self.present_find_notice();
         let Some(view) = &mut self.recursive else {
             return Ok(());
         };
@@ -186,14 +189,29 @@ impl App {
             }
         }
         if let Some(summary) = done {
+            view.no_hits_pending =
+                self.entries.is_empty() && summary.errors == 0 && !summary.limited;
             view.summary = summary;
             view.scan = None;
             if self.status.starts_with("Find is scanning") {
                 self.status.clear();
             }
             self.sort_find_hits();
+            self.present_find_notice();
         }
         Ok(())
+    }
+
+    fn present_find_notice(&mut self) {
+        if self.modal.is_some() {
+            return;
+        }
+        let Some(view) = &mut self.recursive else {
+            return;
+        };
+        if std::mem::take(&mut view.no_hits_pending) {
+            self.modal = Some(Modal::FindNoHits);
+        }
     }
 
     pub(super) fn find_status(&self, view: &FindView) -> String {

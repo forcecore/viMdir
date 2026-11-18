@@ -153,6 +153,7 @@ enum MoveAuthorization {
 }
 
 pub enum Modal {
+    FindNoHits,
     Bookmark(BookmarkDialog),
     Connect(ConnectionPrompt),
     CloseRemote {
@@ -223,6 +224,7 @@ pub struct FindView {
     pub summary: crate::find::Summary,
     pub stopped: bool,
     pub horizontal: u16,
+    no_hits_pending: bool,
     resume_cursor: Option<PathBuf>,
     original: DirectorySnapshot,
 }
@@ -1498,6 +1500,7 @@ eval "$vimdir_shell_command""#;
 
     pub fn mode_label(&self) -> &'static str {
         match &self.modal {
+            Some(Modal::FindNoHits) => "WARNING",
             Some(Modal::Bookmark(_)) => "BOOKMARKS",
             Some(Modal::Connect(_)) => "INPUT",
             Some(Modal::Transfer(_)) => "COPY CONFIRM",
@@ -1720,6 +1723,11 @@ eval "$vimdir_shell_command""#;
         }
         if let Some(modal) = self.modal.take() {
             match modal {
+                Modal::FindNoHits => {
+                    if !matches!(key.code, K::Enter | K::Esc | K::Char(' ')) {
+                        self.modal = Some(Modal::FindNoHits);
+                    }
+                }
                 Modal::Bookmark(mut dialog) => {
                     if key.code == K::Esc {
                         return Ok(());

@@ -1,10 +1,99 @@
 use super::*;
 
+#[test]
+fn recursive_find_zero_hits_warns_with_one_ok_button_and_can_be_dismissed() -> Result<()> {
+    let root = test_temp_dir()?.join(format!(
+        "vd-find-no-hits-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing zero-hit find fixtures {}", root.display());
+    fs::create_dir_all(root.join("home"))?;
+    fs::write(root.join("keep.txt"), b"negative control")?;
+    let result = (|| -> Result<()> {
+        let mut session = Session::launch("/bin/bash", &root, &root.join("cwd"))?;
+        for dismiss in [b"\r".as_slice(), b" ", b"\x1b"] {
+            let start = session.output.len();
+            session.terminal.write_all(b":fd *.missing\r")?;
+            session.wait_for(start, b"No hits found.")?;
+            let screen = session.screen.screen().contents();
+            ensure!(
+                screen.matches("[ OK ]").count() == 1 && !screen.contains("[ Cancel ]"),
+                "Zero-hit warning did not have exactly one OK button: {screen}"
+            );
+            wait_for_hidden_edit_cursor(&mut session)?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\tD")?;
+            session.wait_for(start, b"No hits found.")?;
+            ensure!(
+                session.screen.screen().contents().contains("[WARNING]"),
+                "Warning let unrelated keys invoke a file action"
+            );
+            let start = session.output.len();
+            session.terminal.write_all(dismiss)?;
+            session.wait_for(start, b"[FIND]")?;
+            ensure!(
+                !session
+                    .screen
+                    .screen()
+                    .contents()
+                    .contains("No hits found."),
+                "OK did not dismiss the warning"
+            );
+        }
+        find(&mut session, "keep.txt")?;
+        ensure!(
+            !session
+                .screen
+                .screen()
+                .contents()
+                .contains("No hits found."),
+            "A matching query showed a no-hit warning"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b":fd *.missing\r")?;
+        session.wait_for(start, b"No hits found.")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, b"[FIND]")?;
+        // Further polling must not reopen the acknowledged warning.
+        let start = session.output.len();
+        session.terminal.write_all(b"j")?;
+        session.wait_for(start, b"[FIND]")?;
+        ensure!(
+            !session
+                .screen
+                .screen()
+                .contents()
+                .contains("No hits found."),
+            "Warning reopened after acknowledgement"
+        );
+        session.finish()?;
+        eprintln!(
+            "Reading zero-hit negative control {}",
+            root.join("keep.txt").display()
+        );
+        ensure!(
+            fs::read(root.join("keep.txt"))? == b"negative control",
+            "No-hit warning modified files"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing zero-hit find fixtures {}", root.display());
+    fs::remove_dir_all(root)?;
+    result
+}
+
 fn remote_complete(session: &mut Session, start: usize) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
+    let mut acknowledged = false;
     loop {
         session.pump()?;
         let text = session.screen.screen().contents();
+        if !acknowledged && text.contains("[WARNING]") && text.contains("No hits found.") {
+            session.terminal.write_all(b"\r")?;
+            acknowledged = true;
+        }
         if session.output.len() > start
             && text.contains("[FIND]")
             && text.contains("Find complete")
@@ -34,9 +123,14 @@ fn find(session: &mut Session, pattern: &str) -> Result<()> {
 
 fn wait_for_find_ready(session: &mut Session, pattern: &str, start: usize) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
+    let mut acknowledged = false;
     loop {
         session.pump()?;
         let text = session.screen.screen().contents();
+        if !acknowledged && text.contains("[WARNING]") && text.contains("No hits found.") {
+            session.terminal.write_all(b"\r")?;
+            acknowledged = true;
+        }
         if session.output.len() > start
             && text.contains(&format!("Find {pattern} under"))
             && text.contains("Find complete")
@@ -294,7 +388,7 @@ fn recursive_find_file_actions_use_full_paths_and_reject_ambiguous_batches() -> 
         );
         let start = session.output.len();
         session.terminal.write_all(b"y\r")?;
-        session.wait_for(start, b"Find complete")?;
+        wait_for_find_ready(&mut session, "delete.log", start)?;
         ensure!(
             !source.join("b/delete.log").exists(),
             "Find delete missed the real path"
