@@ -48,7 +48,6 @@ pub enum Command {
     Reverse,
     OneColumn,
     TwoColumns,
-    SixColumns,
     Parent,
     Home,
     Root,
@@ -104,7 +103,6 @@ impl Command {
         Self::Reverse,
         Self::OneColumn,
         Self::TwoColumns,
-        Self::SixColumns,
         Self::Parent,
         Self::Home,
         Self::Root,
@@ -127,7 +125,7 @@ impl Command {
                 | Self::Extract
                 | Self::Edit => context != Context::Remote,
                 Self::Sync | Self::SwitchPane => context != Context::Local,
-                Self::OneColumn | Self::TwoColumns | Self::SixColumns => context == Context::Local,
+                Self::OneColumn | Self::TwoColumns => context == Context::Local,
                 _ => true,
             })
             .collect()
@@ -194,7 +192,6 @@ impl Command {
             Self::Reverse => ("Reverse sort order", "Alt+-"),
             Self::OneColumn => ("Columns: one", "Alt+1"),
             Self::TwoColumns => ("Columns: two", "Alt+2"),
-            Self::SixColumns => ("Columns: six", "Alt+6"),
             Self::Parent => ("Parent directory", "Backspace"),
             Self::Home => ("Home directory", "~ / |"),
             Self::Root => ("Root directory", "\\"),
@@ -248,7 +245,6 @@ impl Command {
             Self::Reverse => (K::Char('-'), M::ALT),
             Self::OneColumn => (K::Char('1'), M::ALT),
             Self::TwoColumns => (K::Char('2'), M::ALT),
-            Self::SixColumns => (K::Char('6'), M::ALT),
             Self::Parent => (K::Backspace, M::NONE),
             Self::Home => (K::Char('~'), M::NONE),
             Self::Root => (K::Char('\\'), M::NONE),

@@ -57,7 +57,7 @@ FILES AND COMMANDS
   Ctrl+Q / Alt+X      Exit vimdir to the local directory*
   Ctrl+Z              Suspend; use shell fg to resume
   . / Ctrl+H / Alt+Z  Toggle hidden files
-  Alt+1/2/6           Local column count; disabled in SFTP mode
+  Alt+1/2             Local column count; disabled in SFTP mode
   Alt+N/E/S/T         Sort by name/extension/size/modified
   Alt+-              Reverse sort
 

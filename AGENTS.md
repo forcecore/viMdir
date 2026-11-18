@@ -6,6 +6,7 @@ Vimdir is a Rust 2024 Linux terminal file manager using Crossterm/Ratatui.
 
 - `src/app.rs`: application state, modal input, command dispatch, and pager help.
 - `src/ui.rs`: rendering and help.
+- `src/menu.rs`: F12 command definitions, bindings, and pane-specific availability.
 - `src/files.rs`: filesystem operations and operation logging.
 - `src/listing.rs`: bounded asynchronous directory loading and cancellation.
 - `src/remote.rs`, `src/remote_actions.rs`: OpenSSH/SFTP jobs and pane orchestration.
@@ -27,6 +28,8 @@ Vimdir is a Rust 2024 Linux terminal file manager using Crossterm/Ratatui.
 ## Coding Style & Naming Conventions
 
 Use four-space indentation and `rustfmt.toml`. Use `snake_case` functions/modules, `PascalCase` types, and `SCREAMING_SNAKE_CASE` constants. Prefer early returns, focused modules, and contextual errors. Preserve logical paths, modal keys, bounded listings, and destructive-action confirmations. Log filesystem paths through `files::trace`.
+
+When adding, removing, or changing user-facing functionality, update the F12 menu in `src/menu.rs` in the same change. Keep its labels, bindings, and local/remote availability in sync with the actual handlers, and update help in `src/ui.rs` and `README.md`. Removed functionality must lose both its shortcut and menu entry. Add or adjust regression coverage with user approval.
 
 ## Testing Guidelines
 

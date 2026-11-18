@@ -2027,7 +2027,7 @@ eval "$vimdir_shell_command""#;
                     self.refresh()?;
                 }
                 K::Char('u' | 'U') => self.toggle_all(),
-                K::Char(c @ ('1' | '2' | '6')) if self.peer.is_none() => {
+                K::Char(c @ ('1' | '2')) if self.peer.is_none() => {
                     self.columns = c.to_digit(10).unwrap() as usize
                 }
                 _ => {}
