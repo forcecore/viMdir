@@ -187,7 +187,9 @@ Typing in a dialog, command, shell input, or Search mode enters text normally.
 | Ctrl+A / Alt+U | Select all when no files are marked; otherwise clear all marks |
 | `+` / `-` | Select / deselect by wildcard |
 | `c` / Insert / Alt+C | Copy |
-| `m` / F6 / Alt+M | Move |
+| `M` / F6 / Alt+M | Move |
+| `m`, then `a`–`z` | List bookmark slots and save the current folder to a letter |
+| `'`, then `a`–`z` | List saved folders and jump to a bookmark |
 | `r` / F2 / Alt+R | Rename current entry |
 | `x` | Extract current/marked archives here with Ark |
 | `C` (Shift+C) | Compress current/marked files or folders with Ark |
@@ -220,7 +222,8 @@ unbound. SFTP mode fixes the layout to two panes. Alt+N/E/S/T sort by
 name/extension/size/modified; Alt+- reverses sorting. Ctrl+R also refreshes.
 
 **F12 opens the command menu for the active pane**, including SSH/SFTP
-connect/disconnect, file operations, search, selection, sorting, and navigation.
+connect/disconnect, folder bookmarks, file operations, search, selection, sorting,
+and navigation.
 When connected, it also offers pane switching and rsync synchronization, and
 labels Copy as upload or download. The remote pane omits local-only actions;
 fixed SFTP panes omit column-count changes. Commands use the same behavior and
@@ -231,6 +234,30 @@ Enter runs the highlighted command, and Esc or F12 closes the menu.
 In text inputs, Ctrl+U clears, Backspace edits, Enter accepts, and Esc cancels.
 Paths support `~` and `~/`. Some terminals intercept Alt shortcuts; the Normal
 mode and function-key bindings provide alternatives.
+
+### Directory bookmarks
+
+Press **`m`** to list all bookmark slots **a–z**, showing each saved folder or
+`[empty]`. Press a letter to save the current directory in that slot; choosing an
+occupied letter intentionally replaces it. Arrows, PgUp/PgDn, Home/End and Enter
+also select slots. Esc cancels. Press **`'`** to list the saved folders, then a
+letter or Enter to jump. Letters such as `j`, `k`, and `q` are bookmark names in
+these dialogs. **Move is now `M` (Shift+M), F6, or Alt+M.**
+
+Bookmarks persist in `$XDG_STATE_HOME/vimdir/bookmarks.yaml`, with
+`~/.local/state` as the fallback. Local folders have their own set; SSH folders
+have separate sets for each **(username, hostname)** pair resolved by OpenSSH.
+Aliases resolving to the same user/host share bookmarks. Bookmarks do not open
+connections or switch accounts: they navigate folders on the active side.
+Logical directory paths, including symlinks, are preserved.
+
+The **F9 copy/move destination browser** supports both `m` and `'`. Saving a mark
+there stores the chooser's current folder, and jumping changes only the chooser.
+F9 or **Use directory** returns the chosen folder to the destination field;
+Enter in that field still performs the operation. Remote Move also supports F9,
+using the active SSH user/host's bookmarks. Its browser starts at the entered
+directory, which must exist; local choosers can start at a nearest existing parent.
+F10/MCD remains local-only.
 
 ### Colon commands
 
@@ -353,7 +380,7 @@ existing directories: copy does not merge trees. Sources and marks are preserved
 Progress shows bytes transferred; Esc cancels. Partial destination files/folders
 may remain after cancellation or failure; inspect the operation log.
 
-**Remote mutations:** `r`/F2 renames the cursor entry, `m`/F6 moves marked/current
+**Remote mutations:** `r`/F2 renames the cursor entry, `M`/F6 moves marked/current
 entries to a path on the same server, and F7 or `:mkdir` creates a directory.
 Existing rename/move destinations are refused. Cross-filesystem remote moves fail
 explicitly; cross-machine moves are not implemented. **D/Shift+Delete** performs
@@ -487,7 +514,7 @@ Rename always applies to the current entry. Copy/move accept an existing target
 directory, or a new filename for a single entry.
 
 In the copy/move destination field, type a path, press **F9** for a smaller
-file-browser window, or press **F10** for MCD. Both choosers start at the typed
+file-browser window, or press **F10** for MCD. Local choosers start at the typed
 directory, or its nearest existing parent if the full path does not exist.
 Relative paths and `~/` use the same rules as the text field.
 
@@ -504,8 +531,10 @@ browser; changes inside the chooser do not affect the source browser.
   Enter activates the focused button.
 - Esc or `q` cancels the chooser and restores the unchanged destination field.
   While searching, Esc first cancels just the search.
+- `m` lists slots for saving the chooser's folder, and `'` lists its saved folders
+  for jumping. Esc closes a bookmark list before cancelling the chooser.
 - Copy, move, trash, permanent delete, rename, viewer/editor, mkdir, refresh,
-  shell/colon commands, selection, and other dialogs are disabled in the chooser.
+  shell/colon commands, selection, and unrelated dialogs are disabled in the chooser.
 
 In MCD, Enter returns the highlighted directory to the field; Esc cancels.
 Chosen directories have a trailing slash so you can append a filename. Edit the
@@ -534,7 +563,7 @@ entries may already have completed, and a source-cleanup failure can leave data
 at both locations. Inspect the dialog/log and both paths; vimdir does not overwrite
 or automatically roll back partial work. Cross-filesystem moves use the same
 permission/metadata rules as copy, described below. Rename (`r`) remains an atomic
-rename; use Move (`m`) to authorize a cross-filesystem transfer.
+rename; use Move (`M`) to authorize a cross-filesystem transfer.
 
 `d`/Delete/F8/Alt+D move entries to the desktop trash
 using the `gio trash` executable. GIO must be installed at runtime and on `PATH`;
@@ -679,9 +708,14 @@ The connection stays open. Check the named state directory and file permissions;
 correct the problem before reconnecting. Unknown or malformed history entries
 must be corrected in the named file, or remove the file to clear history.
 
+`[VIMDIR-13]` records a bookmark read/write or unset-slot error. Check the named
+state file and directory permissions, or choose an assigned letter. Malformed
+files are rejected without replacing them. A failed jump keeps the previous
+directory; an unavailable folder can be reassigned with `m` from a valid folder.
+
 This version implements local/SFTP browsing, local MCD, and file management.
-Viewer associations and recent connection targets persist; sorting, column count,
-and hidden-file preferences are not saved across launches. Internal archive
+Directory bookmarks, viewer associations and recent connection targets persist;
+sorting, column count, and hidden-file preferences are not saved across launches. Internal archive
 browsing, FTP, DOS execution, and custom key bindings are not implemented.
 
 ## Development
@@ -797,6 +831,12 @@ Command-menu PTY tests check scrolling, SSH/SFTP discovery, and connection-promp
 dispatch. The disposable SSH suite checks menu availability on both panes, remote
 rename against the filesystem, pane switching, and disconnect, with an untouched
 remote file as a negative control.
+
+Directory-bookmark tests cover occupied/empty slot lists, reassignment, persistence,
+logical paths, a–z validation, atomic writes, concurrent updates, and separate local
+and SSH user/host sets. PTY tests verify F9 copy/move results against files on disk;
+the SSH suite also verifies remote F9 moves and reuse after reconnecting with an
+explicit username for the same account and host.
 
 Connection-prompt tests isolate state under temporary HOME/XDG directories and
 verify history recall, completion, draft restoration, Unicode editing, retained

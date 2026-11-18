@@ -11,6 +11,7 @@ Vimdir is a Rust 2024 Linux terminal file manager using Crossterm/Ratatui.
 - `src/listing.rs`: bounded asynchronous directory loading and cancellation.
 - `src/remote.rs`, `src/remote_actions.rs`: OpenSSH/SFTP jobs and pane orchestration.
 - `src/connections.rs`, `src/preview.rs`: recent targets, completion, and bounded remote previews.
+- `src/bookmarks.rs`: persistent a–z directory bookmarks, isolated locally and by resolved SSH user/host.
 - `src/tree.rs`, `src/compress.rs`, `src/config.rs`: MCD navigation, archive creation, and viewer configuration.
 - `shell/vimdir.sh`: Bash/Zsh integration for cwd handoff and suspend/resume.
 - `tests/shell_cd.rs`: executable PTY tests; `tests/slow_directory.c`: slow-read simulation.
@@ -46,3 +47,5 @@ PRs should explain behavior, validation, and runtime requirements; link issues a
 ## Configuration & External Programs
 
 Viewers use `$XDG_CONFIG_HOME/vimdir/config.yaml` (`~/.config` fallback); see `config.example.yaml`. Commands are argument lists; pipelines require an explicit shell. Reject unknown keys. Successful targets persist under `$XDG_STATE_HOME/vimdir/connections.yaml` (`~/.local/state` fallback). Never inspect private SSH files; OpenSSH consumes authentication settings. External tools are runtime dependencies. Preserve sources on failures; never replace trash with permanent deletion.
+
+Directory bookmarks persist under the same state root in `vimdir/bookmarks.yaml`; use atomic writes and the narrow process lock. Preserve separate local and resolved SSH `(user, host)` sets, logical paths, and bookmark access inside F9. `m` lists slots to save a folder, `'` lists saved folders to jump, and Move uses `M`/F6/Alt+M.

@@ -98,7 +98,7 @@ INPUT
   ! shell: $1         First path; no quotes needed (literal vimdir macros)
   ! shell: $#         Number of supplied paths; do not quote $@ or $1 macros
   F9 in Copy/Move     Smaller navigation-only destination browser
-  F10 in Copy/Move    Choose destination with MCD; Enter fills field
+  F10 local Copy/Move Choose destination with MCD; Enter fills field
                       Esc in MCD returns to the unchanged field
 
 DESTINATION BROWSER (F9 in Copy/Move)
