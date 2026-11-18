@@ -93,6 +93,8 @@ SEARCH
   Loading spinner     - \\ | / in status bar; Esc cancels pending read
 
 INPUT
+  Text cursor         Visible in the active edit field, including search fields
+                      Long input scrolls to keep the insertion point visible
   Enter               Accept input
   Esc                 Cancel input
   Ctrl+U / Backspace  Clear / edit text
@@ -129,6 +131,7 @@ COMPRESSION (C)
   Left/Right          Change format, or choose OK/Cancel on the button row
   Tab / Shift+Tab     Move between fields and buttons
   Ctrl+U / Backspace  Clear / edit name; combined output filename is shown
+  Name field          Text cursor appears while the archive name is focused
   Enter / Esc         Create archive (unless on Cancel) / cancel
 
 FILE VIEWING
@@ -202,6 +205,30 @@ fn base() -> Style {
 }
 fn bar() -> Style {
     Style::default().fg(Color::Black).bg(CYAN)
+}
+
+fn draw_text_input(frame: &mut Frame, area: Rect, text: &str, cursor_byte: usize, style: Style) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let cursor_width = Line::from(&text[..cursor_byte]).width();
+    let required_scroll = cursor_width.saturating_sub(area.width.saturating_sub(1) as usize);
+    let line = Line::from(text);
+    let mut scroll = 0;
+    // Paragraph keeps a wide grapheme when an offset cuts through it. Advance
+    // to its end so the displayed text and the cursor use the same offset.
+    for grapheme in line.styled_graphemes(style) {
+        if scroll >= required_scroll {
+            break;
+        }
+        scroll += Line::from(grapheme.symbol).width();
+    }
+    let scroll = scroll.min(u16::MAX as usize) as u16;
+    frame.render_widget(Paragraph::new(text).style(style).scroll((0, scroll)), area);
+    frame.set_cursor_position((
+        area.x + (cursor_width.saturating_sub(scroll as usize) as u16).min(area.width - 1),
+        area.y,
+    ));
 }
 
 fn active_cursor() -> Style {
@@ -322,10 +349,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         status
     };
-    frame.render_widget(
-        Paragraph::new(status).style(base().fg(Color::Yellow)),
-        parts[4],
-    );
+    if matches!(app.modal, Some(Modal::Search { .. })) {
+        draw_text_input(
+            frame,
+            parts[4],
+            &status,
+            app.search.len() + 1,
+            base().fg(Color::Yellow),
+        );
+    } else {
+        frame.render_widget(
+            Paragraph::new(status).style(base().fg(Color::Yellow)),
+            parts[4],
+        );
+    }
     let key_style = Style::default().fg(Color::Reset).bg(Color::Reset);
     let shortcuts = [
         ("F1", "Help"),
@@ -711,16 +748,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     Constraint::Min(1),
                 ])
                 .split(inner);
-                let width = Line::from(input.text.as_str()).width();
-                let scroll = width
-                    .saturating_sub(inner.width.saturating_sub(1) as usize)
-                    .min(u16::MAX as usize) as u16;
-                frame.render_widget(
-                    Paragraph::new(input.text.as_str())
-                        .style(base())
-                        .scroll((0, scroll)),
-                    rows[0],
-                );
+                draw_text_input(frame, rows[0], &input.text, input.text.len(), base());
                 frame.render_widget(
                     Paragraph::new(input.error.as_str()).style(base().fg(Color::Yellow)),
                     rows[1],
@@ -919,10 +947,27 @@ fn draw_tree(frame: &mut Frame, tree: &crate::tree::Tree, purpose: &TreePurpose)
     } else {
         "/ search · hjkl move · F2/F5 reload · Dot-directories included".into()
     };
-    frame.render_widget(
-        Paragraph::new(message).style(base().fg(Color::Yellow)),
-        sections[2],
-    );
+    if tree.searching() {
+        let query = format!("SEARCH /{}", tree.search);
+        let hint = if tree.message.is_empty() {
+            "Enter accepts · Esc cancels"
+        } else {
+            &tree.message
+        };
+        let input = format!("{query} · {hint}");
+        draw_text_input(
+            frame,
+            sections[2],
+            &input,
+            query.len(),
+            base().fg(Color::Yellow),
+        );
+    } else {
+        frame.render_widget(
+            Paragraph::new(message).style(base().fg(Color::Yellow)),
+            sections[2],
+        );
+    }
     frame.render_widget(
         Paragraph::new(match purpose {
             TreePurpose::Navigate => {
@@ -1072,10 +1117,20 @@ fn draw_directory_picker(frame: &mut Frame, picker: &mut DirectoryPicker) {
     } else {
         picker.browser.status_line()
     };
-    frame.render_widget(
-        Paragraph::new(status).style(base().fg(Color::Yellow)),
-        sections[2],
-    );
+    if matches!(picker.browser.modal, Some(Modal::Search { .. })) {
+        draw_text_input(
+            frame,
+            sections[2],
+            &status,
+            picker.browser.search.len() + 1,
+            base().fg(Color::Yellow),
+        );
+    } else {
+        frame.render_widget(
+            Paragraph::new(status).style(base().fg(Color::Yellow)),
+            sections[2],
+        );
+    }
     let buttons = Line::from(vec![
         Span::styled(
             "[Use directory]",
@@ -1240,20 +1295,20 @@ fn draw_compression(frame: &mut Frame, area: Rect, dialog: &Compression) {
         Paragraph::new("Archive name (without extension):").style(base()),
         rows[2],
     );
-    let width = Line::from(dialog.name.as_str()).width();
-    let scroll = width
-        .saturating_sub(inner.width.saturating_sub(1) as usize)
-        .min(u16::MAX as usize) as u16;
-    frame.render_widget(
-        Paragraph::new(dialog.name.as_str())
-            .scroll((0, scroll))
-            .style(if dialog.focus == CompressionFocus::Name {
-                bar()
-            } else {
-                base()
-            }),
-        rows[3],
-    );
+    if dialog.focus == CompressionFocus::Name {
+        draw_text_input(frame, rows[3], &dialog.name, dialog.name.len(), bar());
+    } else {
+        let scroll = Line::from(dialog.name.as_str())
+            .width()
+            .saturating_sub(rows[3].width.saturating_sub(1) as usize)
+            .min(u16::MAX as usize) as u16;
+        frame.render_widget(
+            Paragraph::new(dialog.name.as_str())
+                .scroll((0, scroll))
+                .style(base()),
+            rows[3],
+        );
+    }
     frame.render_widget(
         Paragraph::new(format!(
             "Output folder: {}",
@@ -1523,16 +1578,7 @@ fn draw_connection_prompt(frame: &mut Frame, prompt: &crate::connections::Prompt
         Constraint::Length(1),
     ])
     .split(inner);
-    let cursor_width = Line::from(&prompt.text[..prompt.cursor]).width();
-    let scroll = cursor_width
-        .saturating_sub(inner.width.saturating_sub(1) as usize)
-        .min(u16::MAX as usize) as u16;
-    frame.render_widget(
-        Paragraph::new(prompt.text.as_str())
-            .style(base())
-            .scroll((0, scroll)),
-        rows[0],
-    );
+    draw_text_input(frame, rows[0], &prompt.text, prompt.cursor, base());
     frame.render_widget(Paragraph::new("Enter: connect  Esc: cancel  Ctrl+U: clear\nUp/Down: history or active matches  Tab/Shift+Tab: complete  Left/Right: edit").style(base().fg(Color::Yellow)), rows[1]);
     frame.render_widget(
         Paragraph::new(prompt.error.as_str())
@@ -1574,11 +1620,4 @@ fn draw_connection_prompt(frame: &mut Frame, prompt: &crate::connections::Prompt
             .style(base().fg(Color::Yellow)),
         rows[5],
     );
-    if rows[0].width > 0 && rows[0].height > 0 {
-        frame.set_cursor_position((
-            rows[0].x
-                + (cursor_width.saturating_sub(scroll as usize) as u16).min(rows[0].width - 1),
-            rows[0].y,
-        ));
-    }
 }

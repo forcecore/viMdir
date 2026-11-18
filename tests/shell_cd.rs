@@ -5274,6 +5274,239 @@ fn wait_connection_text(session: &mut Session, expected: &str) -> Result<()> {
     }
 }
 
+fn wait_for_edit_cursor(session: &mut Session, expected_before_cursor: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        session.pump()?;
+        let screen = session.screen.screen();
+        let (row, column) = screen.cursor_position();
+        let before: String = (0..column)
+            .filter_map(|column| screen.cell(row, column))
+            .filter(|cell| !cell.is_wide_continuation())
+            .map(|cell| cell.contents())
+            .collect();
+        if !screen.hide_cursor() && before.ends_with(expected_before_cursor) {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Editable cursor missing after {expected_before_cursor:?}; hidden={}, position=({row}, {column}), preceding={before:?}: {}",
+            screen.hide_cursor(),
+            screen.contents()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn wait_for_hidden_edit_cursor(session: &mut Session) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        session.pump()?;
+        if session.screen.screen().hide_cursor() {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Read-only dialog retained an editing cursor: {}",
+            session.screen.screen().contents()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn editable_dialogs_show_cursors_and_read_only_dialogs_hide_them() -> Result<()> {
+    let root = test_temp_dir()?.join(format!(
+        "vd-edit-cursors-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing text cursor fixtures {}", root.display());
+    fs::create_dir_all(root.join("home"))?;
+    fs::write(root.join("source.txt"), b"source negative control")?;
+    let result = (|| -> Result<()> {
+        let path = std::env::var_os("PATH").context("PATH missing")?;
+        let mut session = Session::launch_with_env(
+            "/bin/bash",
+            &root,
+            &root.join("cwd"),
+            &path,
+            &[("NO_COLOR", std::ffi::OsStr::new(""))],
+        )?;
+        session.terminal.write_all(b"/source\r")?;
+        let text = "caret中e\u{301}-tail";
+        for (keys, title) in [
+            (b"\x1b[18~".as_slice(), "Create directory"),
+            (b"r".as_slice(), "Rename to"),
+            (b"c".as_slice(), "Copy to directory"),
+            (b"M".as_slice(), "Move to directory"),
+            (b":".as_slice(), ": vimdir command"),
+            (b"!".as_slice(), "! Shell command"),
+            (b"+".as_slice(), "Select wildcard"),
+            (b"-".as_slice(), "Deselect wildcard"),
+        ] {
+            let start = session.output.len();
+            session.terminal.write_all(keys)?;
+            session.wait_for(start, title.as_bytes())?;
+            session.terminal.write_all(b"\x15")?;
+            session.terminal.write_all(text.as_bytes())?;
+            wait_for_edit_cursor(&mut session, text)?;
+            if title == "Create directory" {
+                session.terminal.write_all(b"\x15")?;
+                wait_for_edit_cursor(&mut session, "║")?;
+                session
+                    .terminal
+                    .write_all(format!("{}中-END", "界".repeat(80)).as_bytes())?;
+                wait_for_edit_cursor(&mut session, "中-END")?;
+            }
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b")?;
+            session.wait_for(start, b"[NORMAL]")?;
+            wait_for_hidden_edit_cursor(&mut session)?;
+        }
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[24~")?;
+        session.wait_for(start, b"[MENU]")?;
+        wait_for_hidden_edit_cursor(&mut session)?;
+        let labels = menu_labels(&mut session)?;
+        let start = session.output.len();
+        choose_menu_label(&mut session, &labels, "Change directory")?;
+        session.wait_for(start, b"Change directory")?;
+        session.terminal.write_all(b"\x15")?;
+        session.terminal.write_all(text.as_bytes())?;
+        wait_for_edit_cursor(&mut session, text)?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"s")?;
+        session.wait_for(start, b"SFTP: SSH alias")?;
+        session.terminal.write_all(text.as_bytes())?;
+        wait_for_edit_cursor(&mut session, text)?;
+        session.terminal.write_all(b"\x1b[H")?;
+        wait_for_edit_cursor(&mut session, "║")?;
+        session.terminal.write_all(b"\x1b[C")?;
+        wait_for_edit_cursor(&mut session, "║c")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"C")?;
+        session.wait_for(start, b"Compress files/folders")?;
+        wait_for_hidden_edit_cursor(&mut session)?;
+        session.terminal.write_all(b"\x1b[B\x15")?;
+        session.terminal.write_all(text.as_bytes())?;
+        wait_for_edit_cursor(&mut session, text)?;
+        session.terminal.write_all(b"\x1b[B")?;
+        wait_for_hidden_edit_cursor(&mut session)?;
+        session.terminal.write_all(b"\x1b[A")?;
+        wait_for_edit_cursor(&mut session, text)?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"d")?;
+        session.wait_for(start, b"trash:")?;
+        wait_for_hidden_edit_cursor(&mut session)?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.finish()?;
+        eprintln!(
+            "Reading text cursor negative control {}",
+            root.join("source.txt").display()
+        );
+        ensure!(
+            fs::read(root.join("source.txt"))? == b"source negative control",
+            "Cursor checks modified the source"
+        );
+        ensure!(
+            !root.join(text).exists(),
+            "Cancelled editing created a directory"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing text cursor fixtures {}", root.display());
+    fs::remove_dir_all(root)?;
+    result
+}
+
+#[test]
+fn search_fields_show_editing_cursors_in_main_destination_and_tree_views() -> Result<()> {
+    let root = test_temp_dir()?.join(format!(
+        "vd-search-cursors-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing search cursor fixtures {}", root.display());
+    fs::create_dir_all(root.join("home"))?;
+    fs::write(root.join("source.txt"), b"negative control")?;
+    let result = (|| -> Result<()> {
+        let mut session = Session::launch("/bin/bash", &root, &root.join("cwd"))?;
+        let text = "caret中tail";
+        session.terminal.write_all(format!("/{text}").as_bytes())?;
+        wait_for_edit_cursor(&mut session, &format!("/{text}"))?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        wait_for_hidden_edit_cursor(&mut session)?;
+        let start = session.output.len();
+        session.terminal.write_all(b"/source\rc\x1b[20~")?;
+        session.wait_for(start, b"[DESTINATION]")?;
+        wait_for_listing_ready(&mut session)?;
+        wait_for_hidden_edit_cursor(&mut session)?;
+        session.terminal.write_all(format!("/{text}").as_bytes())?;
+        wait_for_edit_cursor(&mut session, &format!("/{text}"))?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[DESTINATION]")?;
+        wait_for_hidden_edit_cursor(&mut session)?;
+        let start = session.output.len();
+        session.terminal.write_all(b"q")?;
+        session.wait_for(start, b"[INPUT]")?;
+        wait_for_edit_cursor(&mut session, "/")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        for open in [b"\x1b[21~".as_slice(), b"c\x1b[21~".as_slice()] {
+            let start = session.output.len();
+            session.terminal.write_all(open)?;
+            session.wait_for(start, b"MCD")?;
+            wait_for_hidden_edit_cursor(&mut session)?;
+            session.terminal.write_all(format!("/{text}").as_bytes())?;
+            wait_for_edit_cursor(&mut session, &format!("SEARCH /{text}"))?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b")?;
+            session.wait_for(start, b"[TREE]")?;
+            wait_for_hidden_edit_cursor(&mut session)?;
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b")?;
+            if open.starts_with(b"c") {
+                session.wait_for(start, b"[INPUT]")?;
+                wait_for_edit_cursor(&mut session, "/")?;
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b")?;
+                session.wait_for(start, b"[NORMAL]")?;
+            } else {
+                session.wait_for(start, b"[NORMAL]")?;
+            }
+        }
+        session.finish()?;
+        eprintln!(
+            "Reading search cursor negative control {}",
+            root.join("source.txt").display()
+        );
+        ensure!(
+            fs::read(root.join("source.txt"))? == b"negative control",
+            "Search cursor checks changed files"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing search cursor fixtures {}", root.display());
+    fs::remove_dir_all(root)?;
+    result
+}
+
 #[test]
 fn f9_information_adds_optional_file_output_and_preserves_metadata_and_sources() -> Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
