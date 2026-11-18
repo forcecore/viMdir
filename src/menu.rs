@@ -179,7 +179,7 @@ impl Command {
             Self::Delete => ("Permanently delete (confirm)", "D / Shift+Delete"),
             Self::Edit => ("Edit with external editor", "F4"),
             Self::Refresh => ("Refresh", "F5 / Ctrl+R"),
-            Self::Information => ("File information", "F9"),
+            Self::Information => ("File information + optional type", "F9"),
             Self::Search => ("Search filenames", "/"),
             Self::NextMatch => ("Next search match", "n"),
             Self::PreviousMatch => ("Previous search match", "N"),

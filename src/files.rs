@@ -458,14 +458,17 @@ pub fn validate_target(source: &Path, target: &Path) -> Result<()> {
 pub fn detail(entry: &Entry) -> Result<String> {
     trace("READ metadata", &entry.path)?;
     let meta = fs::symlink_metadata(&entry.path)?;
-    Ok(format!(
-        "{}\n\nSize: {} bytes\nMode: {:o}\nUID: {}  GID: {}\nSymlink: {}\nModified: {}",
-        entry.path.display(),
-        meta.len(),
-        meta.mode() & 0o7777,
-        meta.uid(),
-        meta.gid(),
-        entry.link,
-        chrono::DateTime::<chrono::Local>::from(meta.modified()?).format("%F %T")
-    ))
+    crate::file_info::local(
+        format!(
+            "{}\n\nSize: {} bytes\nMode: {:o}\nUID: {}  GID: {}\nSymlink: {}\nModified: {}",
+            entry.path.display(),
+            meta.len(),
+            meta.mode() & 0o7777,
+            meta.uid(),
+            meta.gid(),
+            entry.link,
+            chrono::DateTime::<chrono::Local>::from(meta.modified()?).format("%F %T")
+        ),
+        &entry.path,
+    )
 }

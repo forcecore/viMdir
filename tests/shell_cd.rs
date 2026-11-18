@@ -5275,6 +5275,139 @@ fn wait_connection_text(session: &mut Session, expected: &str) -> Result<()> {
 }
 
 #[test]
+fn f9_information_adds_optional_file_output_and_preserves_metadata_and_sources() -> Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let fixture = test_temp_dir()?.join(format!(
+        "vd-file-info-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing F9 identification fixtures {}", fixture.display());
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let original_path = std::env::var_os("PATH").context("PATH missing")?;
+        for case in ["available", "absent", "failed", "system"] {
+            let root = fixture.join(case);
+            let bin = root.join("bin");
+            fs::create_dir_all(root.join("home"))?;
+            fs::create_dir(&bin)?;
+            for program in ["mktemp", "rm", "touch"] {
+                symlink(Path::new("/usr/bin").join(program), bin.join(program))?;
+            }
+            let source = root.join("probe $(touch PWNED) 'quoted'.txt");
+            let payload = b"known information payload\n";
+            fs::write(&source, payload)?;
+            fs::write(root.join("keep.txt"), b"negative control")?;
+            if matches!(case, "available" | "failed") {
+                let program = bin.join("file");
+                let response = if case == "available" {
+                    "printf 'fixture file description\\n'\n"
+                } else {
+                    "printf 'fixture file failure\\n' >&2\nexit 23\n"
+                };
+                fs::write(
+                    &program,
+                    format!("#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$INFO_RECORD/args\"\n{response}"),
+                )?;
+                fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+            }
+            let system_output = if case == "system" {
+                match Command::new("file")
+                    .args(["--brief", "--"])
+                    .arg(&source)
+                    .env("LC_ALL", "C")
+                    .output()
+                {
+                    Ok(output) => Some(output),
+                    Err(error) if error.kind() == ErrorKind::NotFound => None,
+                    Err(error) => return Err(error.into()),
+                }
+            } else {
+                None
+            };
+            let search_path = if case == "system" {
+                original_path.clone()
+            } else {
+                bin.into_os_string()
+            };
+            let mut session = Session::launch_with_env(
+                "/bin/bash",
+                &root,
+                &root.join("cwd"),
+                &search_path,
+                &[
+                    ("INFO_RECORD", root.as_os_str()),
+                    ("LC_ALL", std::ffi::OsStr::new("C")),
+                ],
+            )?;
+            let start = session.output.len();
+            session.terminal.write_all(b"/probe\r /probe\r\x1b[20~")?;
+            session.wait_for(start, b"File information")?;
+            session.wait_for(start, format!("Size: {} bytes", payload.len()).as_bytes())?;
+            session.wait_for(start, b"Mode:")?;
+            session.wait_for(start, b"File type (file):")?;
+            match case {
+                "available" => session.wait_for(start, b"fixture file description")?,
+                "failed" => {
+                    session.wait_for(start, b"[VIMDIR-14]")?;
+                    session.wait_for(start, b"fixture file failure")?;
+                }
+                "system" => match system_output {
+                    Some(output) if output.status.success() => {
+                        let description = String::from_utf8_lossy(&output.stdout);
+                        ensure!(
+                            !description.trim().is_empty(),
+                            "Independent file result was empty"
+                        );
+                        session.wait_for(start, description.trim().as_bytes())?;
+                    }
+                    Some(_) => session.wait_for(start, b"[VIMDIR-14]")?,
+                    None => session.wait_for(start, b"Unavailable:")?,
+                },
+                "absent" => session.wait_for(start, b"Unavailable:")?,
+                _ => unreachable!(),
+            }
+            if matches!(case, "available" | "failed") {
+                eprintln!(
+                    "Reading file identification arguments {}",
+                    root.join("args").display()
+                );
+                let mut expected = b"--brief\0--\0".to_vec();
+                expected.extend_from_slice(source.as_os_str().as_encoded_bytes());
+                expected.push(0);
+                ensure!(
+                    fs::read(root.join("args"))? == expected,
+                    "file did not receive literal path arguments"
+                );
+            }
+            let start = session.output.len();
+            session.terminal.write_all(b"\x1b")?;
+            session.wait_for(start, b"[NORMAL]")?;
+            session.wait_for(start, b"1 marked")?;
+            session.finish()?;
+            eprintln!(
+                "Reading F9 identification negative controls {} and {}",
+                source.display(),
+                root.join("keep.txt").display()
+            );
+            ensure!(fs::read(&source)? == payload, "F9 changed the source");
+            ensure!(
+                fs::read(root.join("keep.txt"))? == b"negative control",
+                "F9 changed an unrelated file"
+            );
+            ensure!(
+                !root.join("PWNED").exists(),
+                "F9 executed a filename as shell code"
+            );
+        }
+        Ok(())
+    })();
+    eprintln!("Removing F9 identification fixtures {}", fixture.display());
+    fs::remove_dir_all(fixture)?;
+    result
+}
+
+#[test]
 fn runtime_logs_help_and_shell_handoff_share_the_private_uid_directory() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let fixture = test_temp_dir()?.join(format!(
@@ -5619,6 +5752,139 @@ fn directory_bookmarks_show_slots_persist_overwrite_and_work_in_destination_brow
     eprintln!("Removing bookmark UI fixtures {}", root.display());
     fs::remove_dir_all(&root)?;
     result
+}
+
+#[test]
+#[ignore = "Run through tests/sftp_e2e.py or tests/sftp_localhost.py"]
+fn sftp_remote_f9_information_uses_server_file_and_preserves_metadata_if_unavailable() -> Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+    let fixture =
+        PathBuf::from(std::env::var_os("VIMDIR_SFTP_FIXTURE").context("Use an SFTP test runner")?);
+    let host = std::env::var("VIMDIR_SFTP_TEST_HOST").unwrap_or_else(|_| "vimdir-e2e".into());
+    let remote = fixture.join("info-remote");
+    eprintln!(
+        "Writing remote F9 identification fixtures {}",
+        remote.display()
+    );
+    fs::create_dir(&remote)?;
+    let source = remote.join("probe $(printf injection) 'quoted'.txt");
+    let payload = b"known remote identification payload\n";
+    fs::write(&source, payload)?;
+    fs::write(remote.join("keep.txt"), b"negative control")?;
+    for case in ["available", "absent", "failed"] {
+        let local = fixture.join(format!("info-local-{case}"));
+        let bin = local.join("bin");
+        let server_bin = remote.join(format!("bin-{case}"));
+        fs::create_dir_all(local.join("home"))?;
+        fs::create_dir(&bin)?;
+        fs::create_dir(&server_bin)?;
+        let record = remote.join(format!("args-{case}"));
+        if case != "absent" {
+            let program = server_bin.join("file");
+            let response = if case == "available" {
+                "printf 'remote file description\\n'\n"
+            } else {
+                "printf 'remote file failure\\n' >&2\nexit 23\n"
+            };
+            fs::write(
+                &program,
+                format!(
+                    "#!/bin/sh\nprintf '%s\\0' \"$@\" > {}\n{response}",
+                    shlex::try_quote(record.to_str().unwrap())?
+                ),
+            )?;
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        }
+        let ssh = bin.join("ssh");
+        let prefix = format!(
+            "PATH={}; export PATH; ",
+            shlex::try_quote(server_bin.to_str().unwrap())?
+        );
+        fs::write(
+            &ssh,
+            format!(
+                "#!/bin/bash\nargs=(\"$@\")\nindex=$((${{#args[@]}} - 1))\ncase \"${{args[index]}}\" in\n  'command -v file '*) args[index]=\"$INFO_REMOTE_PREFIX${{args[index]}}\" ;;\nesac\nexec {} \"${{args[@]}}\"\n",
+                shlex::try_quote(fixture.join("bin/ssh").to_str().unwrap())?
+            ),
+        )?;
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700))?;
+        let client_file = bin.join("file");
+        fs::write(
+            &client_file,
+            format!(
+                "#!/bin/sh\nprintf used > {}\nprintf 'LOCAL FILE MUST NOT BE USED\\n'\n",
+                shlex::try_quote(local.join("local-used").to_str().unwrap())?
+            ),
+        )?;
+        fs::set_permissions(&client_file, fs::Permissions::from_mode(0o700))?;
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
+            &std::env::var_os("PATH").context("PATH missing")?,
+        )))?;
+        let mut session = Session::launch_with_env(
+            "/bin/bash",
+            &local,
+            &local.join("cwd"),
+            &path,
+            &[("INFO_REMOTE_PREFIX", std::ffi::OsStr::new(&prefix))],
+        )?;
+        let start = session.output.len();
+        session
+            .terminal
+            .write_all(format!("s{host} '{}'\r", remote.display()).as_bytes())?;
+        session.wait_for(start, b"keep.txt")?;
+        wait_for_listing_ready(&mut session)?;
+        let start = session.output.len();
+        session.terminal.write_all(b"/probe\r\x1b[20~")?;
+        session.wait_for(start, b"File information")?;
+        session.wait_for(start, format!("Size: {} bytes", payload.len()).as_bytes())?;
+        session.wait_for(start, b"Directory: false")?;
+        session.wait_for(start, b"File type (file):")?;
+        match case {
+            "available" => session.wait_for(start, b"remote file description")?,
+            "absent" => session.wait_for(start, b"Unavailable:")?,
+            "failed" => {
+                session.wait_for(start, b"[VIMDIR-14]")?;
+                session.wait_for(start, b"remote file failure")?;
+            }
+            _ => unreachable!(),
+        }
+        ensure!(
+            !local.join("local-used").exists(),
+            "Remote info incorrectly invoked the local file command"
+        );
+        if case != "absent" {
+            eprintln!(
+                "Reading remote identification argument record {}",
+                record.display()
+            );
+            let mut expected = b"--brief\0--\0".to_vec();
+            expected.extend_from_slice(source.as_os_str().as_encoded_bytes());
+            expected.push(0);
+            ensure!(
+                fs::read(&record)? == expected,
+                "Remote file received a shell-expanded path"
+            );
+        }
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.finish()?;
+    }
+    eprintln!(
+        "Reading remote identification negative controls {} and {}",
+        source.display(),
+        remote.join("keep.txt").display()
+    );
+    ensure!(
+        fs::read(&source)? == payload,
+        "Remote info changed the source"
+    );
+    ensure!(
+        fs::read(remote.join("keep.txt"))? == b"negative control",
+        "Remote info changed an unrelated file"
+    );
+    Ok(())
 }
 
 #[test]

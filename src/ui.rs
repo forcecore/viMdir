@@ -51,7 +51,7 @@ FILES AND COMMANDS
   F4                  Edit with $EDITOR (executable path), or vi
   F5 / Ctrl+R         Refresh
   F7                  Create directory
-  F9                  File information
+  F9                  File metadata plus file(1) description when available
   F10                 MCD tree
   F12                 Command menu for the active local or remote pane
   !                   Run shell command; final cwd returns to vimdir
@@ -183,6 +183,8 @@ SFTP
   Preview tools       gzip locally/remotely, plus remote SSH shell access
   Preview cleanup     Temporary copy removed after viewer exits; edits not uploaded
   Remote limitations  Edit, shell, Ark and MCD are local only
+  Remote F9 Info      Uses file on the server when available; no download
+                      Metadata remains visible if file or shell access fails
 
 TEMPORARY FILES AND LOGS
   Default directory   /tmp/vimdir-{UID}/; private to your user (mode 0700)

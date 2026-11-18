@@ -67,6 +67,7 @@ pub struct SyncDialog {
 }
 
 pub enum Task {
+    Information(Entry),
     Preview(PathBuf),
     Copy(Transfer),
     Rename(Vec<(PathBuf, PathBuf)>),
@@ -84,6 +85,7 @@ pub enum Progress {
 }
 
 pub enum Outcome {
+    Information(String),
     Changed,
     Preview(Prepared),
 }
@@ -366,6 +368,10 @@ impl Remote {
             let result = remote.runtime.block_on(async {
                 let operation = async {
                     match task {
+                        Task::Information(entry) => {
+                            reporter.item(entry.path.clone())?;
+                            return remote.information(&entry).await.map(Outcome::Information);
+                        }
                         Task::Preview(path) => {
                             reporter.item(path.clone())?;
                             return remote.preview(&path, &reporter.bytes).await.map(Outcome::Preview);
@@ -428,6 +434,37 @@ impl Remote {
 
     fn trace(&self, action: &str, path: &Path) -> Result<()> {
         files::trace(&format!("{action} {}", self.host), path)
+    }
+
+    async fn information(&self, entry: &Entry) -> Result<String> {
+        self.trace("READ remote file identification", &entry.path)?;
+        let details = format!(
+            "{}:{}\n\nSize: {} bytes\nDirectory: {}\nSymlink: {}",
+            self.host,
+            entry.path.display(),
+            entry.size_bytes,
+            entry.directory,
+            entry.link
+        );
+        let mut remote_command =
+            b"command -v file >/dev/null 2>&1 || exit 127; exec file --brief -- ".to_vec();
+        remote_command
+            .extend_from_slice(&shlex::bytes::try_quote(entry.path.as_os_str().as_bytes())?);
+        let mut command = tokio::process::Command::new("ssh");
+        command
+            .args(["-T", "-o", "BatchMode=yes", "-S"])
+            .arg(&self.control)
+            .args(["--", &self.host])
+            .arg(std::ffi::OsString::from_vec(remote_command));
+        let detection = crate::file_info::capture(&mut command)
+            .await
+            .and_then(|output| {
+                let output =
+                    output.context("ssh executable is unavailable for file identification")?;
+                // The remote shell uses 127 when the optional file command is unavailable.
+                Ok((output.status.code() != Some(127)).then_some(output))
+            });
+        crate::file_info::append(details, detection, &entry.path)
     }
 
     async fn preview(&self, path: &Path, progress: &AtomicU64) -> Result<Prepared> {

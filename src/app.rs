@@ -365,6 +365,12 @@ impl App {
         if let Some((result, cancelled)) = completion {
             self.job = None;
             match result {
+                Ok(Outcome::Information(_)) if cancelled => {
+                    self.status = "File information cancelled".into();
+                }
+                Ok(Outcome::Information(details)) => {
+                    self.view("File information".into(), details);
+                }
                 Ok(Outcome::Preview(prepared)) if cancelled => {
                     prepared.remove()?;
                     self.status = "Remote preview cancelled".into();
@@ -2264,18 +2270,13 @@ eval "$vimdir_shell_command""#;
             K::F(7) => self.input(Action::Mkdir),
             K::F(9) => {
                 if let Some(entry) = self.entries.get(self.cursor) {
-                    let details = if let Some(remote) = &self.remote {
-                        format!(
-                            "{}:{}\n\nSize: {} bytes\nDirectory: {}\nSymlink: {}",
-                            remote.host,
-                            entry.path.display(),
-                            entry.size_bytes,
-                            entry.directory,
-                            entry.link
-                        )
-                    } else {
-                        files::detail(entry)?
-                    };
+                    if self.remote.is_some() {
+                        return self.start_remote_job(
+                            "Reading file information",
+                            Task::Information(entry.clone()),
+                        );
+                    }
+                    let details = files::detail(entry)?;
                     self.view("File information".into(), details);
                 }
             }
