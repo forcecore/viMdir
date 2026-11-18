@@ -11,11 +11,14 @@ impl App {
 
     pub(super) fn start_find(&mut self, pattern: Pattern) -> Result<()> {
         if self.recursive.is_some() {
+            self.restart_find(pattern)?;
             self.selected.clear();
             self.search.clear();
-            self.entries.clear();
-            self.cursor = 0;
-            return self.restart_find(pattern);
+            if let Some(view) = &mut self.recursive {
+                view.resume_cursor = None;
+                view.horizontal = 0;
+            }
+            return Ok(());
         }
         let scan = Scan::start(crate::find::Request {
             root: self.cwd.clone(),
@@ -67,6 +70,8 @@ impl App {
             .as_mut()
             .context("Recursive find view missing")?;
         view.scan = None;
+        // A failed replacement must retain collected hits as partial results.
+        view.stopped = true;
         let scan = Scan::start(crate::find::Request {
             root: self.cwd.clone(),
             pattern: pattern.clone(),

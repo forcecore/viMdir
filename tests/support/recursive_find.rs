@@ -642,6 +642,7 @@ fn recursive_find_labels_capped_results_and_reveals_hits_beyond_the_directory_ca
         let start = session.output.len();
         session.terminal.write_all(b"\r")?;
         session.wait_for(start, b"[NORMAL]")?;
+        wait_for_fresh_listing_ready(&mut session, start)?;
         session.rename_current("revealed.txt")?;
         eprintln!(
             "Reading capped reveal result {}",
