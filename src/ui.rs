@@ -1139,6 +1139,8 @@ fn draw_bookmarks(
                 format!(" {letter}  {directory}"),
                 if index == dialog.cursor {
                     bar()
+                } else if !dialog.store.marks.contains_key(letter) {
+                    base().fg(Color::DarkGray)
                 } else {
                     base()
                 },
