@@ -74,9 +74,10 @@ COMMAND MENU
   Availability        Local-only actions are omitted on the remote pane
 
 BOOKMARKS
-  m, then a-z        Save the current folder; the list shows occupied/empty slots
-  ', then a-z        Jump to a saved folder; arrows and Enter also choose a slot
+  m, then a-z         Save the current folder; the list shows occupied/empty slots
+  ', then a-z         Jump to a saved folder; arrows and Enter also choose a slot
   Delete              Remove the highlighted bookmark in either list
+  Empty slots         Dimmed; selected slots stay highlighted
   Esc                 Close the bookmark list without saving or jumping
   Storage             Local marks and each SSH (user, host) pair are separate
                       SSH aliases resolving to the same user/host share marks
@@ -167,7 +168,10 @@ SFTP
   Tab                 Switch Local / Remote focus; each side keeps its marks
   Pane cursors        Bright cyan: focused; muted gray: unfocused (both kept)
   c                   Confirm copy from focused side to other directory
-  r / m / F7          Rename / move within the active side / mkdir
+  r / M / F7          Rename / move within the active side / mkdir
+  m / '               Save/jump folder bookmarks for this SSH user/host
+  F9 in remote Move   Browse an existing remote destination; bookmarks supported
+  F12                 List commands available on the active pane
   D                   Confirm permanent removal; remote trash is unavailable
   R                   Highlight a folder on both sides, then sync contents
   Rsync defaults      -a -u -z on; --delete-delay off; Cancel selected
@@ -178,7 +182,16 @@ SFTP
   Remote preview      F3 / Enter: strictly less than 10,000,000 bytes (10 MB)
   Preview tools       gzip locally/remotely, plus remote SSH shell access
   Preview cleanup     Temporary copy removed after viewer exits; edits not uploaded
-  Remote limitations  Edit, shell, Ark, MCD and the command menu are local only
+  Remote limitations  Edit, shell, Ark and MCD are local only
+
+TEMPORARY FILES AND LOGS
+  Default directory   /tmp/vimdir-{UID}/; private to your user (mode 0700)
+  TMPDIR override     $TMPDIR/vimdir-{UID}/; unsafe directory paths are rejected
+  Session logs        Filename is printed; logs remain after exit
+  Transient files     Help, remote previews, SSH controls, shell cwd handoffs
+                      Cleaned on normal completion; a crash can leave files
+  Archive staging     Beside the destination for atomic publication
+  After upgrading     Rebuild/reinstall the binary and re-source shell/vimdir.sh
 
 FTP and DOS execution are not implemented. F11 has no binding.";
 

@@ -7,7 +7,7 @@ Vimdir is a Rust 2024 Linux terminal file manager using Crossterm/Ratatui.
 - `src/app.rs`: application state, modal input, command dispatch, and pager help.
 - `src/ui.rs`: rendering and help.
 - `src/menu.rs`: F12 command definitions, bindings, and pane-specific availability.
-- `src/files.rs`: filesystem operations and operation logging.
+- `src/files.rs`: filesystem operations, operation logging, and validated per-user temporary paths.
 - `src/listing.rs`: bounded asynchronous directory loading and cancellation.
 - `src/remote.rs`, `src/remote_actions.rs`: OpenSSH/SFTP jobs and pane orchestration.
 - `src/connections.rs`, `src/preview.rs`: recent targets, completion, and bounded remote previews.
@@ -24,15 +24,15 @@ Vimdir is a Rust 2024 Linux terminal file manager using Crossterm/Ratatui.
 - `source shell/vimdir.sh`: enable shell cwd integration; set `VIMDIR_BIN="$PWD/target/release/vimdir"` for development.
 - `cargo fmt --check`: check formatting.
 - `cargo clippy --locked --all-targets -- -D warnings`: lint all targets.
-- `cargo test --locked -- --test-threads=1`: run unit/PTY tests without concurrent `/tmp` fixture-removal races.
+- `cargo test --locked -- --test-threads=1`: run unit/PTY tests without concurrent per-user temporary-fixture removal races.
 
 ## Coding Style & Naming Conventions
 
 Use four-space indentation and `rustfmt.toml`. Use `snake_case` functions/modules, `PascalCase` types, and `SCREAMING_SNAKE_CASE` constants. Prefer early returns, focused modules, and contextual errors. Preserve logical paths, modal keys, bounded listings, and destructive-action confirmations. Log filesystem paths through `files::trace`.
 
-Route runtime temporary files and test fixtures through `files::temp_dir()`: `/tmp/vimdir-{UID}/` by default, or `$TMPDIR/vimdir-{UID}/`. Keep the directory user-owned, mode `0700`, and reject symlinks. The shell wrapper uses the binary's `--print-temp-dir` helper to share these checks. Keep archive staging on the destination filesystem for atomic publication. Update cleanup tests to inspect the per-user directory and prove the resources were actually created before checking removal.
+Rust runtime temporary files and fixtures use `files::temp_dir()`: `/tmp/vimdir-{UID}/` by default, or `$TMPDIR/vimdir-{UID}/`. Shell, PTY, and Python drivers use the binary's `--print-temp-dir` helper to share validation rather than reimplement it. Require an absolute base and a user-owned directory with mode `0700`; reject symlinks and unsafe existing paths. Keep archive staging on the destination filesystem for atomic publication. Inspect the scoped directory in cleanup tests and prove resources existed before checking removal. Logs persist after exit; do not add automatic deletion or migration without an explicit request. Rebuild the binary and re-source the wrapper when changing their shared interface.
 
-When adding, removing, or changing user-facing functionality, update the F12 menu in `src/menu.rs` in the same change. Keep its labels, bindings, and local/remote availability in sync with the actual handlers, and update help in `src/ui.rs` and `README.md`. Removed functionality must lose both its shortcut and menu entry. Add or adjust regression coverage with user approval.
+When adding, removing, or changing user-facing functionality, update the F12 menu in `src/menu.rs` in the same change. Keep its labels, bindings, and local/remote availability in sync with the actual handlers, and update help in `src/ui.rs` and `README.md`. Audit repeated bindings in mode-specific help, especially SFTP and F9, rather than only the main key table. Removed functionality must lose both its shortcut and menu entry. Add or adjust regression coverage with user approval.
 
 ## Testing Guidelines
 
@@ -52,4 +52,4 @@ Viewers use `$XDG_CONFIG_HOME/vimdir/config.yaml` (`~/.config` fallback); see `c
 
 Directory bookmarks persist under the same state root in `vimdir/bookmarks.yaml`; use atomic writes and the narrow process lock. Preserve separate local and resolved SSH `(user, host)` sets, logical paths, and bookmark access inside F9. `m` lists slots to save a folder, `'` lists saved folders to jump, and Move uses `M`/F6/Alt+M.
 
-Delete in either bookmark list removes only the highlighted bookmark from the active scope; it must never delete the referenced folder. Keep the list open and its cursor valid after removal, including when the last bookmark is deleted.
+Dim empty bookmark slots while preserving the selected-slot highlight. All a–z letters, including j/k/q, remain selectable bookmark names; use arrows/page keys/Home/End for list navigation. Delete in either list removes only the highlighted bookmark from the active scope; it must never delete the referenced folder. Keep the list open and its cursor valid after removal, including when the last bookmark is deleted.

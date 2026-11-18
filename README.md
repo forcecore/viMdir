@@ -26,7 +26,9 @@ mode, including while a directory is loading. Normal shell job control is requir
 After resuming and quitting, the shell still changes to the browsed directory.
 The interactive wrapper installs a prompt hook (preserving existing hooks) to
 complete the directory handoff when a suspended job later exits. If upgrading,
-source `shell/vimdir.sh` again to load that wrapper change.
+rebuild or reinstall the binary you launch, then source `shell/vimdir.sh` again.
+The wrapper and binary share the private temporary-directory setup; restarting
+vimdir alone does not reload a shell function that was sourced earlier.
 
 For a permanent setup:
 
@@ -238,7 +240,8 @@ mode and function-key bindings provide alternatives.
 ### Directory bookmarks
 
 Press **`m`** to list all bookmark slots **a–z**, showing each saved folder or
-`[empty]`. Press a letter to save the current directory in that slot; choosing an
+`[empty]`. Empty slots are dimmed; the highlighted slot keeps its selection color.
+Press a letter to save the current directory in that slot; choosing an
 occupied letter intentionally replaces it. Arrows, PgUp/PgDn, Home/End and Enter
 also select slots. Esc cancels. Press **`'`** to list the saved folders, then a
 letter or Enter to jump. Letters such as `j`, `k`, and `q` are bookmark names in
@@ -246,7 +249,9 @@ these dialogs. **Move is now `M` (Shift+M), F6, or Alt+M.**
 
 In either bookmark list, use **Up/Down** to highlight an entry and press
 **Delete** to remove that bookmark. The list stays open and the deletion persists;
-the bookmarked folder and its contents are untouched. This also works in F9.
+the bookmarked folder and its contents are untouched. Removing the last saved
+bookmark leaves an empty list. This also works in F9, and only changes the active
+local or SSH user/host bookmark set.
 
 Bookmarks persist in `$XDG_STATE_HOME/vimdir/bookmarks.yaml`, with
 `~/.local/state` as the fallback. Local folders have their own set; SSH folders
@@ -651,15 +656,40 @@ anything or clearing marks. Open `!` again after changing your selection to take
 a new snapshot. Commands without file arguments, such as `pwd`, work as before;
 when the cursor is on `..` and nothing is marked, `$#` is zero.
 
-Each session prints its log filename under **`/tmp/vimdir-{UID}/`** by default.
-Session logs, pager-help files, remote previews, SSH control folders, and shell
-cwd handoffs all use this private directory, owned by the user with mode `0700`.
-If `TMPDIR` is set, its `vimdir-{UID}/` subdirectory is used instead. Symlinks,
-wrong ownership, and unsafe permissions are rejected. Re-source
-`shell/vimdir.sh` after upgrading so the shell handoff uses the same directory.
-The log records directory reads and file-operation paths, not file contents.
-These logs remain until you remove them or your temporary directory is cleaned.
-Archive working folders remain beside their destination for atomic publication.
+## Temporary files and logs
+
+Vimdir groups its temporary files under **`/tmp/vimdir-{UID}/`**, where `{UID}` is
+your numeric user ID. If `TMPDIR` is set, it uses `$TMPDIR/vimdir-{UID}/` instead.
+The base must be absolute and exist; the per-user directory is created with mode
+`0700`. A symlink, different owner, or incorrect permissions causes an explicit
+error rather than a fallback to loose files in `/tmp`.
+
+| Resource | Name inside the per-user directory | Lifetime |
+| --- | --- | --- |
+| Session log | `vimdir-{UID}-{PID}-*.log` | Retained after exit; no automatic rotation or expiry |
+| Pager help | `vimdir-help-*.txt` | Removed after the help pager exits |
+| Remote preview | `vimdir-preview-*/` | Removed after viewing, cancellation, or a handled failure |
+| SSH control socket | `ssh-*/s` | Removed when the connection is closed |
+| Shell cwd handoff | `vimdir-cwd.*` | Removed by the wrapper after exit; kept while suspended |
+
+Each session prints its log filename. Logs record directory reads and
+file-operation paths, not file contents. Crashes may leave temporary resources
+for inspection; logs remain until you remove them or the temporary directory is
+cleaned. Archive working folders stay beside their destination so publication
+can use an atomic rename on that filesystem.
+
+The shell wrapper asks the binary for the validated temporary directory. You can
+inspect the same path without starting the terminal UI:
+
+```sh
+command "${VIMDIR_BIN:-vimdir}" --print-temp-dir
+```
+
+After upgrading, rebuild or reinstall your binary and re-source
+`shell/vimdir.sh` so handoff files follow the same layout. Existing logs from older
+versions are not moved automatically by the application.
+
+## Operational errors
 
 `[VIMDIR-1]` means a requested operation failed. Read the dialog and log for the
 source/destination paths, inspect for partial copies, and fix the named cause
@@ -733,13 +763,12 @@ browsing, FTP, DOS execution, and custom key bindings are not implemented.
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
 cargo test --locked -- --test-threads=1
 cargo build --locked
 ```
 
 Use the sequential test command for the full PTY suite: parallel fixtures can
-vanish while another test scans `/tmp`, causing an unrelated listing failure.
+vanish while another test scans `/tmp/vimdir-{UID}/`, causing an unrelated listing failure.
 
 An opt-in runner can use your existing passwordless **`ssh localhost`**:
 
@@ -750,8 +779,8 @@ python tests/sftp_localhost.py
 
 It verifies that localhost reaches the same user and shared `/tmp` filesystem,
 then runs the real terminal SFTP/rsync checks in a disposable
-`/tmp/vimdir-{UID}/vimdir-sftp-localhost-*` directory. Your existing OpenSSH configuration and
-keys provide authentication; the test does not inspect private keys, update
+`/tmp/vimdir-{UID}/vimdir-sftp-localhost-*` directory. Your existing OpenSSH
+configuration and keys provide authentication; the test does not inspect private keys, update
 known-host files, or start/stop SSH services. Localhost must already be trusted,
 with `rsync` and `gzip` available remotely. Local prerequisites are Cargo, Bash, OpenSSH,
 rsync, gzip, Python, and `logzero`. This runner needs no PM2. Fixtures are removed even
@@ -843,10 +872,16 @@ rename against the filesystem, pane switching, and disconnect, with an untouched
 remote file as a negative control.
 
 Directory-bookmark tests cover occupied/empty slot lists, reassignment, persistence,
-logical paths, a–z validation, atomic writes, concurrent updates, and separate local
+highlighted-slot deletion in both lists (including the last slot), logical paths,
+a–z validation, atomic writes, concurrent updates, and separate local
 and SSH user/host sets. PTY tests verify F9 copy/move results against files on disk;
 the SSH suite also verifies remote F9 moves and reuse after reconnecting with an
 explicit username for the same account and host.
+
+Temporary-path tests verify the per-user directory, ownership and permissions,
+symlink rejection, session-log placement, help and shell-handoff cleanup, and
+unrelated-file preservation. The SSH suite verifies that control sockets and
+preview caches are created under the scoped directory before checking cleanup.
 
 Connection-prompt tests isolate state under temporary HOME/XDG directories and
 verify history recall, completion, draft restoration, Unicode editing, retained

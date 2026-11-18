@@ -2539,7 +2539,7 @@ pub fn run() -> Result<()> {
         }
         if arg == "--help" || arg == "-h" {
             println!(
-                "vimdir [DIRECTORY] [--cwd-file FILE]\n\nModal terminal file manager. q closes remote (with confirmation), or exits locally.\nCtrl+Q / Alt+X exits to the local shell directory. F1 opens help in $PAGER / less.\n/ searches; : opens vimdir commands; ! runs shell commands.\ns connects SFTP with recent-target history and Tab completion.\nSource shell/vimdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit."
+                "vimdir [DIRECTORY] [--cwd-file FILE]\n\nModal terminal file manager. q closes remote (with confirmation), or exits locally.\nCtrl+Q / Alt+X exits to the local shell directory. F1 opens help in $PAGER / less.\n/ searches; : opens vimdir commands; ! runs shell commands.\nm saves folder bookmarks; ' lists them. M / F6 moves files.\ns connects SFTP with recent-target history and Tab completion.\nSource shell/vimdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit.\n--print-temp-dir prints the validated private temporary directory and exits."
             );
             return Ok(());
         }
