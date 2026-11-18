@@ -49,8 +49,19 @@ fn pager_command(path: &Path) -> Result<Command> {
     Ok(command)
 }
 
+fn ensure_rename_name(text: &str) -> Result<()> {
+    anyhow::ensure!(
+        !text.is_empty() && text != "." && text != ".." && !text.contains('/'),
+        "Rename a find hit with a filename only; use Move for another directory"
+    );
+    Ok(())
+}
+
 #[path = "remote_actions.rs"]
 mod remote_actions;
+
+#[path = "find_view.rs"]
+mod find_view;
 
 #[derive(Clone, Copy)]
 pub enum Action {
@@ -191,6 +202,29 @@ enum LoadKind {
     Back,
     Forward,
     Search,
+    Reveal(Entry),
+}
+
+struct DirectorySnapshot {
+    entries: Vec<Entry>,
+    selected: HashSet<PathBuf>,
+    cursor: usize,
+    columns: usize,
+    search: String,
+    search_results: bool,
+    limited: bool,
+    sort: Sort,
+    reverse: bool,
+}
+
+pub struct FindView {
+    pub pattern: crate::find::Pattern,
+    pub scan: Option<crate::find::Scan>,
+    pub summary: crate::find::Summary,
+    pub stopped: bool,
+    pub horizontal: u16,
+    resume_cursor: Option<PathBuf>,
+    original: DirectorySnapshot,
 }
 
 struct SearchSnapshot {
@@ -229,6 +263,7 @@ pub struct App {
     config: Arc<Config>,
     pub limited: bool,
     pub search_results: bool,
+    pub recursive: Option<FindView>,
     reader: Reader,
     loading: Option<Loading>,
     search_snapshot: Option<SearchSnapshot>,
@@ -264,6 +299,7 @@ impl App {
             config,
             limited: false,
             search_results: false,
+            recursive: None,
             reader: Reader::new(),
             loading: None,
             search_snapshot: None,
@@ -276,6 +312,7 @@ impl App {
     }
 
     fn load(&mut self, path: PathBuf, kind: LoadKind, query: String) -> Result<()> {
+        self.restore_find();
         self.visual = None;
         self.reader.start(Request {
             remote: self.remote.clone(),
@@ -295,6 +332,10 @@ impl App {
     }
 
     fn refresh(&mut self) -> Result<()> {
+        if let Some(view) = &self.recursive {
+            let pattern = view.pattern.clone();
+            return self.restart_find(pattern);
+        }
         let query = if self.search_results {
             self.search.clone()
         } else {
@@ -305,6 +346,7 @@ impl App {
     }
 
     fn navigate(&mut self, path: PathBuf) -> Result<()> {
+        self.restore_find();
         self.load(path, LoadKind::Navigate, String::new())?;
         Ok(())
     }
@@ -314,6 +356,11 @@ impl App {
     }
 
     pub fn status_line(&self) -> String {
+        if self.job.is_none()
+            && let Some(view) = &self.recursive
+        {
+            return self.find_status(view);
+        }
         if let Some(job) = &self.job {
             return format!(
                 "{} · {} bytes · {} · Esc cancels",
@@ -347,6 +394,7 @@ impl App {
     }
 
     pub fn poll_listing(&mut self) -> Result<()> {
+        self.poll_find()?;
         if let Some(peer) = &mut self.peer {
             peer.poll_listing()?;
         }
@@ -430,7 +478,7 @@ impl App {
         let Some(load) = self.loading.take() else {
             return Ok(());
         };
-        let listing = match result {
+        let mut listing = match result {
             Ok(listing) => listing,
             Err(err) => {
                 self.status = format!("[VIMDIR-6] Read {} failed: {err:#}", load.path.display());
@@ -438,11 +486,22 @@ impl App {
                 return Ok(());
             }
         };
+        if let LoadKind::Reveal(target) = &load.kind
+            && listing.limited
+            && !listing
+                .entries
+                .iter()
+                .any(|entry| entry.path == target.path)
+        {
+            // Keep a recursive hit visible even beyond the ordinary directory cap.
+            listing.entries.pop();
+            listing.entries.push(target.clone());
+        }
         match load.kind {
-            LoadKind::Navigate | LoadKind::Back | LoadKind::Forward => {
+            LoadKind::Navigate | LoadKind::Back | LoadKind::Forward | LoadKind::Reveal(_) => {
                 let old = std::mem::replace(&mut self.cwd, listing.path.clone());
-                match load.kind {
-                    LoadKind::Navigate => {
+                match &load.kind {
+                    LoadKind::Navigate | LoadKind::Reveal(_) => {
                         self.back.push(old.clone());
                         self.forward.clear();
                     }
@@ -462,7 +521,10 @@ impl App {
                 self.cursor = listing
                     .entries
                     .iter()
-                    .position(|e| e.path == old)
+                    .position(|e| match &load.kind {
+                        LoadKind::Reveal(target) => e.path == target.path,
+                        _ => e.path == old,
+                    })
                     .unwrap_or(0);
                 self.status = format!("Directory: {}", self.cwd.display());
             }
@@ -544,7 +606,7 @@ impl App {
             Action::Mkdir => ("Create directory", String::new()),
             Action::Goto => ("Change directory", self.cwd.display().to_string() + "/"),
             Action::Shell => ("! Shell command in current directory", String::new()),
-            Action::Command => (": vimdir command (cd, mkdir, q)", String::new()),
+            Action::Command => (": vimdir command (cd, mkdir, fd, q)", String::new()),
             Action::Select => ("Select wildcard (* and ?)", "*".into()),
             Action::Deselect => ("Deselect wildcard (* and ?)", "*".into()),
         };
@@ -624,7 +686,17 @@ impl App {
             // Shell handoff already refreshes or navigates. Refreshing again
             // here would cancel a destination listing that is still loading.
             Action::Shell => return self.shell_command(terminal, &text),
-            Action::Command => return self.command(&text),
+            Action::Command => {
+                if text.split_whitespace().next() != Some("fd") {
+                    return self.command(&text);
+                }
+                if let Err(error) = self.command(&text) {
+                    let mut input = input;
+                    input.error = format!("{error:#}");
+                    self.modal = Some(Modal::Input(input));
+                }
+                return Ok(());
+            }
             Action::Mkdir => {
                 let path = self.path(&text)?;
                 if self.remote.is_some() {
@@ -649,6 +721,12 @@ impl App {
                 if self.pending.is_empty() {
                     bail!("No entries selected");
                 }
+                if self.recursive.is_some() {
+                    crate::find::validate_sources(&self.pending, &self.entries)?;
+                    if !matches!(action, Action::Rename) {
+                        crate::find::validate_names(&self.pending)?;
+                    }
+                }
                 if matches!(action, Action::Copy)
                     && let Some(peer) = self.peer.as_ref()
                 {
@@ -665,7 +743,15 @@ impl App {
                     }));
                     return Ok(());
                 }
-                let destination = self.path(&text)?;
+                let destination = if self.recursive.is_some() && matches!(action, Action::Rename) {
+                    ensure_rename_name(&text)?;
+                    self.pending[0]
+                        .parent()
+                        .context("Missing rename parent")?
+                        .join(&text)
+                } else {
+                    self.path(&text)?
+                };
                 if self.remote.is_some() {
                     if matches!(action, Action::Copy) {
                         bail!("Use c to copy to the other pane");
@@ -730,7 +816,9 @@ impl App {
                 }
             }
         }
-        self.selected.clear();
+        if self.recursive.is_none() {
+            self.selected.clear();
+        }
         self.refresh()?;
         self.status = "Done".into();
         Ok(())
@@ -782,7 +870,9 @@ impl App {
                 },
             }
         }
-        self.selected.clear();
+        if self.recursive.is_none() {
+            self.selected.clear();
+        }
         self.refresh()?;
         self.status = "Done".into();
         Ok(())
@@ -796,6 +886,9 @@ impl App {
         let targets = self.targets();
         if targets.is_empty() {
             bail!("No entries selected");
+        }
+        if self.recursive.is_some() {
+            crate::find::validate_sources(&targets, &self.entries)?;
         }
         self.modal = Some(Modal::Delete {
             action,
@@ -824,7 +917,9 @@ impl App {
                 )
             })?;
         }
-        self.selected.clear();
+        if self.recursive.is_none() {
+            self.selected.clear();
+        }
         self.refresh()?;
         self.status = format!(
             "{} {} {}",
@@ -1004,6 +1099,9 @@ impl App {
 
     fn open_compression(&mut self) -> Result<()> {
         self.visual = None;
+        if self.recursive.is_some() {
+            crate::find::validate_sources(&self.targets(), &self.entries)?;
+        }
         self.modal = Some(Modal::Compress(Compression::new(
             self.cwd.clone(),
             self.targets(),
@@ -1049,8 +1147,7 @@ impl App {
             files::trace("WRITE archive", &work.path)?;
             for path in &dialog.targets {
                 files::trace("READ compression input", path)?;
-                // Only direct children are offered by the browser. Relative names
-                // keep archive members free of absolute host directory prefixes.
+                // Preserve paths relative to the browser/search root inside archives.
                 let name = path
                     .strip_prefix(&dialog.directory)
                     .context("Compression input is outside the browsed directory")?;
@@ -1278,6 +1375,13 @@ eval "$vimdir_shell_command""#;
 
     pub fn menu_commands(&self) -> Vec<MenuCommand> {
         MenuCommand::available(self.menu_context())
+            .into_iter()
+            .filter(|command| match command {
+                MenuCommand::FindErrors => self.recursive.is_some(),
+                MenuCommand::OneColumn | MenuCommand::TwoColumns => self.recursive.is_none(),
+                _ => true,
+            })
+            .collect()
     }
 
     pub fn menu_action(&mut self, index: usize, terminal: &mut Screen) -> Result<()> {
@@ -1288,6 +1392,13 @@ eval "$vimdir_shell_command""#;
             .context("Command menu cursor is out of range")?;
         match command.binding() {
             MenuBinding::ChangeDirectory => self.input(Action::Goto),
+            MenuBinding::RecursiveFind => {
+                self.input(Action::Command);
+                if let Some(Modal::Input(input)) = &mut self.modal {
+                    input.text = "fd ".into();
+                }
+            }
+            MenuBinding::FindErrors => self.find_errors(),
             MenuBinding::Key(key) => return self.key(key, terminal),
         }
         Ok(())
@@ -1416,6 +1527,7 @@ eval "$vimdir_shell_command""#;
             Some(Modal::Menu { .. }) => "MENU",
             None if self.visual.is_some() => "VISUAL",
             None if self.pending_g => "NORMAL g",
+            None if self.recursive.is_some() => "FIND",
             None => "NORMAL",
         }
     }
@@ -1435,7 +1547,11 @@ eval "$vimdir_shell_command""#;
         } else {
             argument
         };
+        if self.find_scanning() && name != "fd" && name != "q" {
+            bail!("Find is scanning; press Esc to stop before file actions");
+        }
         match name {
+            "fd" => self.start_find(crate::find::Pattern::parse(argument)?),
             "cd" => {
                 let path = self.path(if argument.is_empty() { "~" } else { argument })?;
                 self.navigate(path)
@@ -1511,6 +1627,32 @@ eval "$vimdir_shell_command""#;
                 self.status = "Cancelling remote operation".into();
             }
             return Ok(());
+        }
+        if self.modal.is_none() && self.find_scanning() {
+            if key.code == K::Esc {
+                self.stop_find();
+                return Ok(());
+            }
+            let navigation = matches!(
+                key.code,
+                K::Up
+                    | K::Down
+                    | K::Left
+                    | K::Right
+                    | K::PageUp
+                    | K::PageDown
+                    | K::Home
+                    | K::End
+                    | K::Char('j' | 'k' | 'h' | 'l' | 'g' | 'G' | ':' | 'q')
+                    | K::F(1)
+                    | K::F(12)
+                    | K::Tab
+            ) || (key.modifiers.contains(M::CONTROL)
+                && matches!(key.code, K::Char('q' | 'u' | 'd')));
+            if !navigation {
+                self.status = "Find is scanning · Esc stops and keeps results".into();
+                return Ok(());
+            }
         }
         if self.peer.is_some() && self.modal.is_none() {
             if key.code == K::Char('q') && !key.modifiers.intersects(M::CONTROL | M::ALT) {
@@ -2214,7 +2356,7 @@ eval "$vimdir_shell_command""#;
                     self.refresh()?;
                 }
                 K::Char('u' | 'U') => self.toggle_all(),
-                K::Char(c @ ('1' | '2')) if self.peer.is_none() => {
+                K::Char(c @ ('1' | '2')) if self.peer.is_none() && self.recursive.is_none() => {
                     self.columns = c.to_digit(10).unwrap() as usize
                 }
                 _ => {}
@@ -2256,8 +2398,20 @@ eval "$vimdir_shell_command""#;
             }
             K::Up | K::Char('k') => self.cursor = self.cursor.saturating_sub(1),
             K::Down | K::Char('j') => self.cursor = (self.cursor + 1).min(last),
-            K::Left | K::Char('h') => self.cursor = self.cursor.saturating_sub(self.rows),
-            K::Right | K::Char('l') => self.cursor = (self.cursor + self.rows).min(last),
+            K::Left | K::Char('h') => {
+                if let Some(view) = &mut self.recursive {
+                    view.horizontal = view.horizontal.saturating_sub(8);
+                } else {
+                    self.cursor = self.cursor.saturating_sub(self.rows);
+                }
+            }
+            K::Right | K::Char('l') => {
+                if let Some(view) = &mut self.recursive {
+                    view.horizontal = view.horizontal.saturating_add(8);
+                } else {
+                    self.cursor = (self.cursor + self.rows).min(last);
+                }
+            }
             K::PageUp => self.cursor = self.cursor.saturating_sub(self.rows * self.columns),
             K::PageDown => self.cursor = (self.cursor + self.rows * self.columns).min(last),
             K::Home => self.cursor = 0,
@@ -2288,6 +2442,9 @@ eval "$vimdir_shell_command""#;
                 }
             }
             K::Enter => {
+                if self.recursive.is_some() {
+                    return self.reveal_find_hit();
+                }
                 if let Some(entry) = self.entries.get(self.cursor) {
                     if entry.directory {
                         self.navigate(entry.path.clone())?;
@@ -2359,6 +2516,15 @@ eval "$vimdir_shell_command""#;
             K::F(10) => self.open_tree()?,
             K::F(12) => self.modal = Some(Modal::Menu { cursor: 0 }),
             K::Esc => {
+                if self.recursive.is_some()
+                    && self.visual.is_none()
+                    && self.selected.is_empty()
+                    && self.search.is_empty()
+                {
+                    self.restore_find();
+                    self.refresh()?;
+                    return Ok(());
+                }
                 if self.visual.take().is_none() {
                     self.selected.clear();
                     self.search.clear();
@@ -2616,7 +2782,7 @@ pub fn run() -> Result<()> {
         }
         if arg == "--help" || arg == "-h" {
             println!(
-                "vimdir [DIRECTORY] [--cwd-file FILE]\n\nModal terminal file manager. q closes remote (with confirmation), or exits locally.\nCtrl+Q / Alt+X exits to the local shell directory. F1 opens help in $PAGER / less.\n/ searches; : opens vimdir commands; ! runs shell commands.\nm saves folder bookmarks; ' lists them. M / F6 moves files.\ns connects SFTP with recent-target history and Tab completion.\nSource shell/vimdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit.\n--print-temp-dir prints the validated private temporary directory and exits."
+                "vimdir [DIRECTORY] [--cwd-file FILE]\n\nModal terminal file manager. q closes remote (with confirmation), or exits locally.\nCtrl+Q / Alt+X exits to the local shell directory. F1 opens help in $PAGER / less.\n/ searches; :fd GLOB finds recursively; : opens commands; ! runs shell commands.\nm saves folder bookmarks; ' lists them. M / F6 moves files.\ns connects SFTP with recent-target history and Tab completion.\nSource shell/vimdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit.\n--print-temp-dir prints the validated private temporary directory and exits."
             );
             return Ok(());
         }

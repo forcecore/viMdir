@@ -96,6 +96,10 @@ impl App {
         if paths.is_empty() {
             bail!("Mark files/folders or highlight an entry to copy");
         }
+        if self.recursive.is_some() {
+            crate::find::validate_sources(&paths, &self.entries)?;
+            crate::find::validate_names(&paths)?;
+        }
         let destination = peer.cwd.clone();
         let scope = peer
             .remote

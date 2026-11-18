@@ -130,6 +130,97 @@ impl Drop for Remote {
 }
 
 impl Remote {
+    pub fn find(
+        &self,
+        request: &crate::find::Request,
+        reporter: &mut crate::find::Reporter,
+    ) -> Result<()> {
+        self.runtime
+            .block_on(self.find_directory(request, &request.root, 0, reporter))
+    }
+
+    fn find_directory<'a>(
+        &'a self,
+        request: &'a crate::find::Request,
+        path: &'a Path,
+        depth: usize,
+        reporter: &'a mut crate::find::Reporter,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            if reporter.stopped() {
+                return Ok(());
+            }
+            if depth >= 512 {
+                return reporter.issue(path, &"Directory nesting exceeds find depth limit (512)");
+            }
+            self.trace("READ recursive find directory", path)?;
+            let handle =
+                match tokio::time::timeout(Duration::from_secs(30), self.sftp.fs().open_dir(path))
+                    .await
+                {
+                    Ok(Ok(handle)) => handle,
+                    Ok(Err(error)) => return reporter.issue(path, &error),
+                    Err(error) => return reporter.issue(path, &error),
+                };
+            let mut directory = Box::pin(handle.read_dir());
+            while !reporter.stopped() {
+                let item =
+                    match tokio::time::timeout(Duration::from_secs(30), directory.next()).await {
+                        Ok(Some(Ok(item))) => item,
+                        Ok(None) => break,
+                        Ok(Some(Err(error))) => return reporter.issue(path, &error),
+                        Err(error) => return reporter.issue(path, &error),
+                    };
+                let filename = item.filename();
+                let name = filename.to_string_lossy().into_owned();
+                if name == "." || name == ".." {
+                    continue;
+                }
+                ensure!(
+                    filename.components().count() == 1 && !filename.is_absolute(),
+                    "Invalid SFTP find entry"
+                );
+                if !request.hidden && name.starts_with('.') {
+                    continue;
+                }
+                let child = path.join(filename);
+                if !reporter.accepts_path(&child)? {
+                    continue;
+                }
+                reporter.visited();
+                let metadata = item.metadata();
+                let Some(kind) = metadata.file_type() else {
+                    reporter.issue(&child, &"SFTP server omitted file type")?;
+                    continue;
+                };
+                let is_directory = kind.is_dir() && !kind.is_symlink();
+                if request.pattern.matches(child.strip_prefix(&request.root)?) {
+                    reporter.hit(Entry {
+                        path: child.clone(),
+                        name: name.clone(),
+                        folded_name: name.to_lowercase(),
+                        directory: is_directory,
+                        link: kind.is_symlink(),
+                        executable: metadata.permissions().is_some_and(|p| {
+                            p.execute_by_owner() || p.execute_by_group() || p.execute_by_other()
+                        }),
+                        size_bytes: metadata.len().unwrap_or(0),
+                        modified: metadata
+                            .modified()
+                            .map(|time| time.as_system_time())
+                            .unwrap_or(UNIX_EPOCH),
+                        parent: false,
+                    });
+                }
+                if is_directory {
+                    self.find_directory(request, &child, depth + 1, reporter)
+                        .await?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn connect(host: &str) -> Result<Arc<Self>> {
         ensure!(
             !host.is_empty()
@@ -377,6 +468,20 @@ impl Remote {
                             return remote.preview(&path, &reporter.bytes).await.map(Outcome::Preview);
                         }
                         Task::Copy(transfer) => {
+                            crate::find::validate_names(&transfer.paths)?;
+                            for path in &transfer.paths {
+                                let target = transfer.destination.join(path.file_name().context("Missing source filename")?);
+                                if transfer.direction == Direction::Upload {
+                                    remote.require_absent(&target).await?;
+                                } else {
+                                    files::trace("READ copy destination preflight", &target)?;
+                                    match fs::symlink_metadata(&target) {
+                                        Ok(_) => anyhow::bail!("Destination already exists: {}", target.display()),
+                                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                                        Err(error) => return Err(error.into()),
+                                    }
+                                }
+                            }
                             for path in transfer.paths {
                                 let destination = transfer.destination.join(path.file_name().context("Missing source filename")?);
                                 remote.copy_one(&path, &destination, transfer.direction, &reporter, 0).await?;
@@ -398,6 +503,12 @@ impl Remote {
                                 Err(error) => return Err(error.into()),
                             };
                             ensure!(paths.len() == 1 || into_dir, "Multiple entries need an existing destination directory");
+                            crate::find::validate_names(&paths)?;
+                            for source in &paths {
+                                let target = if into_dir { destination.join(source.file_name().context("Missing source name")?) } else { destination.clone() };
+                                ensure!(!target.starts_with(source), "Move destination is inside source: {}", source.display());
+                                remote.require_absent(&target).await?;
+                            }
                             for source in paths {
                                 let target = if into_dir { destination.join(source.file_name().context("Missing source name")?) } else { destination.clone() };
                                 remote.trace("MOVE SFTP source", &source)?;
@@ -434,6 +545,18 @@ impl Remote {
 
     fn trace(&self, action: &str, path: &Path) -> Result<()> {
         files::trace(&format!("{action} {}", self.host), path)
+    }
+
+    async fn require_absent(&self, path: &Path) -> Result<()> {
+        self.trace("READ destination preflight", path)?;
+        match self.sftp.fs().symlink_metadata(path).await {
+            Ok(_) => anyhow::bail!("Destination already exists: {}", path.display()),
+            Err(openssh_sftp_client::Error::SftpError(
+                openssh_sftp_client::error::SftpErrorKind::NoSuchFile,
+                _,
+            )) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     async fn information(&self, entry: &Entry) -> Result<String> {

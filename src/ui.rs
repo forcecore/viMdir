@@ -55,7 +55,7 @@ FILES AND COMMANDS
   F10                 MCD tree
   F12                 Command menu for the active local or remote pane
   !                   Run shell command; final cwd returns to vimdir
-  :                   vimdir commands: cd [PATH], mkdir NAME, q
+  :                   vimdir commands: cd [PATH], mkdir NAME, fd GLOB, q
   q / :q              Close remote if connected; otherwise exit to shell*
   Ctrl+Q / Alt+X      Exit vimdir to the local directory*
   Ctrl+Z              Suspend; use shell fg to resume
@@ -91,6 +91,27 @@ SEARCH
   Backspace / Ctrl+U  Edit / clear query
   LIMIT 5000          / scans whole directory; refine to narrow results
   Loading spinner     - \\ | / in status bar; Esc cancels pending read
+
+RECURSIVE FIND (local / SSH)
+  :fd GLOB            Find beneath the active directory; no external fd needed
+  F12 Recursive find  Open colon input with fd already typed
+  Globs               Ignore case; *, ?, [a-z], [!a-z], backslash escapes
+                      No slash: filename at any depth; slash: relative path
+                      src/**/*.rs includes src/main.rs and deeper matches
+  Results             One column of relative paths; h/l or Left/Right scroll
+  Enter / F3          Reveal in containing folder / preview without leaving find
+  While scanning      Browse only; Esc stops and retains partial results
+  After scanning      Normal marking and pane-supported file actions
+  Copy/Move           Flatten into destination; reject duplicate/existing targets
+  Overlapping marks   Unmark a directory or its selected descendants first
+  Rename              Change the filename within the hit's parent folder
+  Esc                 Clear marks/search first, then restore the directory view
+  F5                  Rescan; successful mutations also refresh results
+  Hidden / links      Respect hidden setting; never descend into symlink folders
+  Completeness        LIMIT 5000 / stopped / errors mean partial results
+  F12 Find errors     Show failed paths; details also appear in the operation log
+  Bounds              512 levels, 4096-byte paths; no gitignore filtering
+  F9 chooser          Recursive find is not available inside destination browsing
 
 INPUT
   Text cursor         Visible in the active edit field, including search fields
@@ -287,19 +308,31 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .style(bar().add_modifier(Modifier::BOLD)),
         parts[0],
     );
-    let path = format!(
-        " Path {}{}  {}",
-        app.remote
-            .as_ref()
-            .map(|remote| format!("{}:", remote.host))
-            .unwrap_or_default(),
-        app.cwd.display(),
-        if app.search.is_empty() {
-            String::new()
-        } else {
-            format!("Find: {}", app.search)
-        }
-    );
+    let path = if let Some(view) = &app.recursive {
+        format!(
+            " Find {} under {}{}",
+            view.pattern.text.escape_debug(),
+            app.remote
+                .as_ref()
+                .map(|remote| format!("{}:", remote.host))
+                .unwrap_or_default(),
+            app.cwd.display()
+        )
+    } else {
+        format!(
+            " Path {}{}  {}",
+            app.remote
+                .as_ref()
+                .map(|remote| format!("{}:", remote.host))
+                .unwrap_or_default(),
+            app.cwd.display(),
+            if app.search.is_empty() {
+                String::new()
+            } else {
+                format!("Find: {}", app.search)
+            }
+        )
+    };
     frame.render_widget(
         Paragraph::new(path).style(base().fg(Color::Yellow)),
         parts[1],
@@ -399,6 +432,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .map(|remote| remote.host.clone())
         .unwrap_or_default();
     let menu_context = app.menu_context();
+    let menu_commands = app.menu_commands();
     let endpoint_label = app.endpoint_label();
     if let Some(modal) = &mut app.modal {
         match modal {
@@ -841,7 +875,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 );
             }
             Modal::Menu { cursor } => {
-                let commands = crate::menu::Command::available(menu_context);
+                let commands = &menu_commands;
                 let popup = centered(
                     area,
                     64.min(area.width),
@@ -1033,6 +1067,10 @@ fn draw_tree(frame: &mut Frame, tree: &crate::tree::Tree, purpose: &TreePurpose)
 }
 
 fn draw_entries(frame: &mut Frame, area: Rect, app: &mut App, cursor_style: Style) {
+    if app.recursive.is_some() {
+        draw_find_entries(frame, area, app, cursor_style);
+        return;
+    }
     let columns = app.columns.min((area.width as usize / 24).max(1));
     let regions =
         Layout::horizontal(vec![Constraint::Ratio(1, columns as u32); columns]).split(area);
@@ -1119,6 +1157,67 @@ fn draw_entries(frame: &mut Frame, area: Rect, app: &mut App, cursor_style: Styl
             };
             frame.render_widget(Paragraph::new(details).style(style), fields[1]);
         }
+    }
+}
+
+fn draw_find_entries(frame: &mut Frame, area: Rect, app: &mut App, cursor_style: Style) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(base().fg(CYAN))
+        .title(" Relative path · h/l scroll · Enter reveals ");
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    app.rows = inner.height.max(1) as usize;
+    let start = app.cursor / app.rows * app.rows;
+    let horizontal = app.recursive.as_ref().unwrap().horizontal;
+    for (row, entry) in app
+        .entries
+        .iter()
+        .skip(start)
+        .take(inner.height as usize)
+        .enumerate()
+    {
+        let index = start + row;
+        let style = if index == app.cursor {
+            cursor_style
+        } else if entry.link {
+            base().fg(Color::LightCyan)
+        } else if entry.directory {
+            base().fg(Color::LightRed)
+        } else {
+            base()
+        };
+        let path = entry.path.strip_prefix(&app.cwd).unwrap_or(&entry.path);
+        let label = format!(
+            "{}{}",
+            path.display().to_string().escape_debug(),
+            if entry.link {
+                "@"
+            } else if entry.directory {
+                "/"
+            } else {
+                ""
+            }
+        );
+        let line = Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
+        frame.render_widget(
+            Paragraph::new(if app.selected.contains(&entry.path) {
+                "* "
+            } else {
+                "  "
+            })
+            .style(style),
+            line,
+        );
+        frame.render_widget(
+            Paragraph::new(label).style(style).scroll((0, horizontal)),
+            Rect::new(
+                line.x + 2.min(line.width),
+                line.y,
+                line.width.saturating_sub(2),
+                1,
+            ),
+        );
     }
 }
 

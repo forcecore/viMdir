@@ -33,6 +33,8 @@ pub enum Command {
     Refresh,
     Information,
     Search,
+    RecursiveFind,
+    FindErrors,
     NextMatch,
     PreviousMatch,
     Mark,
@@ -63,6 +65,8 @@ pub enum Command {
 pub enum Binding {
     Key(KeyEvent),
     ChangeDirectory,
+    RecursiveFind,
+    FindErrors,
 }
 
 impl Command {
@@ -90,6 +94,8 @@ impl Command {
         Self::Refresh,
         Self::Information,
         Self::Search,
+        Self::RecursiveFind,
+        Self::FindErrors,
         Self::NextMatch,
         Self::PreviousMatch,
         Self::Mark,
@@ -181,6 +187,8 @@ impl Command {
             Self::Refresh => ("Refresh", "F5 / Ctrl+R"),
             Self::Information => ("File information + optional type", "F9"),
             Self::Search => ("Search filenames", "/"),
+            Self::RecursiveFind => ("Recursive find (glob)", ":fd PATTERN"),
+            Self::FindErrors => ("Find errors", ""),
             Self::NextMatch => ("Next search match", "n"),
             Self::PreviousMatch => ("Previous search match", "N"),
             Self::Mark => ("Mark/unmark and advance", "Space"),
@@ -214,6 +222,8 @@ impl Command {
         use KeyModifiers as M;
         let (code, modifiers) = match self {
             Self::ChangeDirectory => return Binding::ChangeDirectory,
+            Self::RecursiveFind => return Binding::RecursiveFind,
+            Self::FindErrors => return Binding::FindErrors,
             Self::Copy => (K::Char('c'), M::NONE),
             Self::Move => (K::Char('M'), M::NONE),
             Self::SaveBookmark => (K::Char('m'), M::NONE),

@@ -5,6 +5,7 @@ mod config;
 mod connections;
 mod file_info;
 mod files;
+mod find;
 mod listing;
 mod menu;
 mod preview;

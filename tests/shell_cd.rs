@@ -1,5 +1,7 @@
 //! Drives the real binary through a PTY; checks shell cwd and file deletion against the filesystem.
 use anyhow::{Context, Result, bail, ensure};
+#[path = "support/recursive_find.rs"]
+mod recursive_find_cases;
 use std::{
     collections::{BTreeSet, VecDeque},
     fs::{self, File},
@@ -1604,15 +1606,32 @@ fn f9_browser_picks_or_cancels_copy_move_destinations() -> Result<()> {
                     );
                     if mode == "hidden" {
                         let start = session.output.len();
-                        session.terminal.write_all(b"./hidden-dir\r\r")?;
-                        session.wait_for(start, b".hidden-dir")?;
+                        session.terminal.write_all(b".")?;
+                        wait_for_fresh_listing_ready(&mut session, start)?;
+                        let start = session.output.len();
+                        session.terminal.write_all(b"/hidden-dir\r")?;
+                        session.wait_for(start, b"Choose destination [NORMAL]")?;
+                        let start = session.output.len();
+                        session.terminal.write_all(b"\r")?;
+                        wait_for_fresh_listing_ready(&mut session, start)?;
                     } else {
                         // Enter from the list opens the folder, rather than accepting the destination.
                         let start = session.output.len();
-                        session.terminal.write_all(b"/nested\r\r")?;
-                        session.wait_for(start, b"nested")?;
+                        session.terminal.write_all(b"/nested\r")?;
+                        session.wait_for(start, b"Choose destination [NORMAL]")?;
+                        let start = session.output.len();
+                        session.terminal.write_all(b"\r")?;
+                        wait_for_fresh_listing_ready(&mut session, start)?;
                         if mode == "history" {
-                            session.terminal.write_all(b"HL\x7fggj\r")?;
+                            for key in [b"H".as_slice(), b"L", b"\x7f"] {
+                                let start = session.output.len();
+                                session.terminal.write_all(key)?;
+                                wait_for_fresh_listing_ready(&mut session, start)?;
+                            }
+                            // Returning to the parent highlights the folder just left.
+                            let start = session.output.len();
+                            session.terminal.write_all(b"\r")?;
+                            wait_for_fresh_listing_ready(&mut session, start)?;
                         }
                     }
                     let start = session.output.len();
@@ -5893,6 +5912,25 @@ fn runtime_logs_help_and_shell_handoff_share_the_private_uid_directory() -> Resu
     eprintln!("Removing temporary-layout fixtures {}", fixture.display());
     fs::remove_dir_all(fixture)?;
     result
+}
+
+fn wait_for_fresh_listing_ready(session: &mut Session, start: usize) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        session.pump()?;
+        let text = session.screen.screen().contents();
+        if session.output.len() > start
+            && !text.contains("reading directory")
+            && !text.contains("reading dir ")
+        {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Fresh directory listing did not finish: {text}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn wait_for_listing_ready(session: &mut Session) -> Result<()> {
