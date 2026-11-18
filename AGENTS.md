@@ -30,6 +30,8 @@ Vimdir is a Rust 2024 Linux terminal file manager using Crossterm/Ratatui.
 
 Use four-space indentation and `rustfmt.toml`. Use `snake_case` functions/modules, `PascalCase` types, and `SCREAMING_SNAKE_CASE` constants. Prefer early returns, focused modules, and contextual errors. Preserve logical paths, modal keys, bounded listings, and destructive-action confirmations. Log filesystem paths through `files::trace`.
 
+Route runtime temporary files and test fixtures through `files::temp_dir()`: `/tmp/vimdir-{UID}/` by default, or `$TMPDIR/vimdir-{UID}/`. Keep the directory user-owned, mode `0700`, and reject symlinks. The shell wrapper uses the binary's `--print-temp-dir` helper to share these checks. Keep archive staging on the destination filesystem for atomic publication. Update cleanup tests to inspect the per-user directory and prove the resources were actually created before checking removal.
+
 When adding, removing, or changing user-facing functionality, update the F12 menu in `src/menu.rs` in the same change. Keep its labels, bindings, and local/remote availability in sync with the actual handlers, and update help in `src/ui.rs` and `README.md`. Removed functionality must lose both its shortcut and menu entry. Add or adjust regression coverage with user approval.
 
 ## Testing Guidelines

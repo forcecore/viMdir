@@ -50,7 +50,20 @@ async def main() -> int:
             return 0
     await command("cargo", "test", "--locked", "--offline", "--no-run", timeout_s=180)
     await cleanup()
-    with tempfile.TemporaryDirectory(prefix="vimdir-sftp-e2e-") as temporary:
+    process = await asyncio.create_subprocess_exec(
+        str(ROOT / "target/debug/vimdir"),
+        "--print-temp-dir",
+        stdout=asyncio.subprocess.PIPE,
+    )
+    stdout, _ = await asyncio.wait_for(process.communicate(), 5)
+    assert process.returncode == 0 and stdout.endswith(b"\n"), (
+        "Private temp root unavailable"
+    )
+    temporary_root = Path(os.fsdecode(stdout.removesuffix(b"\n")))
+    logger.info("Using private temporary directory %s", temporary_root)
+    with tempfile.TemporaryDirectory(
+        prefix="vimdir-sftp-e2e-", dir=temporary_root
+    ) as temporary:
         fixture = Path(temporary)
         logger.info("Creating disposable SSH fixture %s", fixture)
         try:

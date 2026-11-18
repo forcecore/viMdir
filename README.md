@@ -440,8 +440,8 @@ an SFTP-only account may therefore browse and copy but cannot synchronize.
 Rsync paths are passed literally, including spaces and wildcard characters;
 non-UTF-8 remote directory names currently require SFTP copy instead of rsync.
 Missing tools and connection failures are reported explicitly. Private SSH
-control folders are transient and logged under the system temporary directory;
-a crash may leave an empty `vimdir-ssh-*` folder.
+control folders are transient and logged under `/tmp/vimdir-{UID}/` by default;
+a crash may leave an empty `ssh-*` folder there.
 
 ## Extract here
 
@@ -651,9 +651,15 @@ anything or clearing marks. Open `!` again after changing your selection to take
 a new snapshot. Commands without file arguments, such as `pwd`, work as before;
 when the cursor is on `..` and nothing is marked, `$#` is zero.
 
-Each session prints its log filename (`$TMPDIR/vimdir-*.log`, usually `/tmp`).
+Each session prints its log filename under **`/tmp/vimdir-{UID}/`** by default.
+Session logs, pager-help files, remote previews, SSH control folders, and shell
+cwd handoffs all use this private directory, owned by the user with mode `0700`.
+If `TMPDIR` is set, its `vimdir-{UID}/` subdirectory is used instead. Symlinks,
+wrong ownership, and unsafe permissions are rejected. Re-source
+`shell/vimdir.sh` after upgrading so the shell handoff uses the same directory.
 The log records directory reads and file-operation paths, not file contents.
 These logs remain until you remove them or your temporary directory is cleaned.
+Archive working folders remain beside their destination for atomic publication.
 
 `[VIMDIR-1]` means a requested operation failed. Read the dialog and log for the
 source/destination paths, inspect for partial copies, and fix the named cause
@@ -744,7 +750,7 @@ python tests/sftp_localhost.py
 
 It verifies that localhost reaches the same user and shared `/tmp` filesystem,
 then runs the real terminal SFTP/rsync checks in a disposable
-`/tmp/vimdir-sftp-localhost-*` directory. Your existing OpenSSH configuration and
+`/tmp/vimdir-{UID}/vimdir-sftp-localhost-*` directory. Your existing OpenSSH configuration and
 keys provide authentication; the test does not inspect private keys, update
 known-host files, or start/stop SSH services. Localhost must already be trusted,
 with `rsync` and `gzip` available remotely. Local prerequisites are Cargo, Bash, OpenSSH,
