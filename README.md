@@ -281,6 +281,7 @@ F10/MCD remains local-only.
 ```text
 :cd PATH       change directory; bare :cd goes home
 :mkdir NAME    create one directory
+:fd GLOB       recursively find files/folders under the current directory
 :q             close remote with confirmation, or quit to shell when local only
 ```
 
@@ -289,6 +290,53 @@ single or double quotes, so `:cd "a directory"` and `:cd a directory` both work.
 These are literal paths, with `~/` expansion; colon commands do not evaluate
 shell code, expand variables, or implement shell flags. Unknown commands and
 extra arguments to `:q` are errors. Use `!` for actual shell commands.
+
+### Recursive find
+
+Use **`:fd *.rs`** to find matching filenames beneath the active directory,
+locally or over SSH. F12 **Recursive find** opens the colon field with `fd `
+already entered. The pattern is literal input, not a shell command, and does
+not require `fd` or `find` to be installed.
+
+Globs ignore case and support `*`, `?`, character classes such as `[a-z]` or
+`[!a-z]`, and backslash escapes. A pattern without `/` matches filenames at any
+depth. A pattern with `/` matches the path relative to the search root:
+`:fd src/**/*.rs` includes `src/main.rs` and deeper matches, while
+`:fd src/*.rs` matches only direct children of `src`. Quote a pattern containing
+leading/trailing spaces, for example `:fd "a file?.txt"`. Invalid patterns remain
+editable in the command field.
+
+Results appear in one column with relative paths, including directory and
+symlink indicators. The header shows the pattern and search root. `h/l` or
+Left/Right scroll long paths horizontally. While results arrive, you can browse
+them; marking and file actions wait until scanning finishes or stops. **Esc stops
+the scan and keeps collected results.** Scans never descend into directory
+symlinks; broken links can still match. The hidden-files setting applies to
+files and entire directory branches. `.gitignore` rules are not applied.
+
+Once scanning stops, ordinary marking and pane-supported file actions work on
+the real paths. **Enter reveals the hit in its containing directory** and selects
+it; F3 previews a file without leaving results. Copy/move puts each selected item
+directly into the destination. Duplicate target names, existing targets, and
+selections containing both a real directory and its descendants are rejected
+before changes. Rename changes the filename in the hit's own parent directory.
+Relative destinations, shell commands, and saved bookmarks use the search root.
+Archives retain paths relative to that root. Existing confirmations still apply.
+
+F5 refresh and completed mutations rerun the scan; surviving marks and cursor
+identity are preserved. A new `:fd` query starts with no result marks. Esc clears
+result marks/search first; with neither present, it restores the original
+directory view, cursor, marks, and columns. Recursive find is not available
+inside the F9 destination browser.
+
+Results are capped at **5,000 hits** and labeled **Find LIMIT 5000**, never complete.
+Stopped scans are partial; unreadable paths or traversal limits produce
+**Find incomplete**, with an error count and F12 **Find errors** for details.
+Every failed path is logged; the dialog retains the first 32 error samples.
+Traversal stops descending at 512 levels or paths longer than 4,096 bytes.
+The scanner streams directory entries through bounded queues rather than loading
+whole directory trees. Cancellation discards late results; a blocked filesystem
+call must return before the shared find worker can serve another scan.
 
 ## Large and slow directories
 
@@ -724,6 +772,11 @@ After upgrading, rebuild or reinstall your binary and re-source
 versions are not moved automatically by the application.
 
 ## Operational errors
+
+`[VIMDIR-15]` means recursive find could not inspect a path or reached a traversal
+limit. Results are incomplete. Use F12 **Find errors** and the operation log to
+identify the affected paths, fix permissions or connectivity, and press F5 to
+rescan. A result limit requires a narrower pattern or search root.
 
 `[VIMDIR-1]` means a requested operation failed. Read the dialog and log for the
 source/destination paths, inspect for partial copies, and fix the named cause

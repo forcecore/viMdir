@@ -10,12 +10,14 @@ Vimdir is a Rust 2024 Linux terminal file manager using Crossterm/Ratatui.
 - `src/files.rs`: filesystem operations, operation logging, and validated per-user temporary paths.
 - `src/file_info.rs`: optional, bounded file(1) output for local and remote F9 information.
 - `src/listing.rs`: bounded asynchronous directory loading and cancellation.
+- `src/find.rs`, `src/find_view.rs`: bounded local/SFTP recursive glob scans and result-view lifecycle.
 - `src/remote.rs`, `src/remote_actions.rs`: OpenSSH/SFTP jobs and pane orchestration.
 - `src/connections.rs`, `src/preview.rs`: recent targets, completion, and bounded remote previews.
 - `src/bookmarks.rs`: persistent a–z directory bookmarks, isolated locally and by resolved SSH user/host.
 - `src/tree.rs`, `src/compress.rs`, `src/config.rs`: MCD navigation, archive creation, and viewer configuration.
 - `shell/vimdir.sh`: Bash/Zsh integration for cwd handoff and suspend/resume.
 - `tests/shell_cd.rs`: executable PTY tests; `tests/slow_directory.c`: slow-read simulation.
+- `tests/support/recursive_find.rs`: recursive-find PTY cases shared with the SSH runner.
 - `dos/` and `linm/`: reference implementations, not build dependencies. Preserve their licensing.
 
 ## Build, Test, and Development Commands
@@ -32,6 +34,8 @@ Vimdir is a Rust 2024 Linux terminal file manager using Crossterm/Ratatui.
 Use four-space indentation and `rustfmt.toml`. Use `snake_case` functions/modules, `PascalCase` types, and `SCREAMING_SNAKE_CASE` constants. Prefer early returns, focused modules, and contextual errors. Preserve logical paths, modal keys, bounded listings, and destructive-action confirmations. Log filesystem paths through `files::trace`.
 
 Use the shared `draw_text_input` renderer for active text-edit fields, including nested search fields, so the terminal cursor tracks the actual insertion point. Keep scrolling aligned to grapheme boundaries for wide/combining Unicode text. Hide the text cursor on buttons, selectors, confirmations, and other read-only surfaces. Verify cursor visibility and position through PTY state when changing dialog rendering.
+
+Recursive find uses `:fd GLOB`; its F12 entry prefills the colon field with `fd `. Keep it separate from ordinary `/` search and the F9 destination browser. Display relative paths but retain absolute operation paths. Never descend into directory symlinks. Keep queues, hit/error retention, traversal depth, and path lengths bounded; label canceled/capped/error results explicitly. Use one menu command list for rendering and dispatch when availability depends on the result view. Block marking and file actions during scans; reject overlapping source selections and duplicate/existing copy/move targets before mutations. Rename hits within their own parent directories and preserve original directory state when leaving results.
 
 Rust runtime temporary files and fixtures use `files::temp_dir()`: `/tmp/vimdir-{UID}/` by default, or `$TMPDIR/vimdir-{UID}/`. Shell, PTY, and Python drivers use the binary's `--print-temp-dir` helper to share validation rather than reimplement it. Require an absolute base and a user-owned directory with mode `0700`; reject symlinks and unsafe existing paths. Keep archive staging on the destination filesystem for atomic publication. Inspect the scoped directory in cleanup tests and prove resources existed before checking removal. Logs persist after exit; do not add automatic deletion or migration without an explicit request. Rebuild the binary and re-source the wrapper when changing their shared interface.
 
