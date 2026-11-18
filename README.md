@@ -202,7 +202,7 @@ Typing in a dialog, command, shell input, or Search mode enters text normally.
 | `s` | Connect/disconnect SFTP in Normal mode |
 | Tab in SFTP mode | Switch Local/Remote focus |
 | `R` in SFTP mode | Synchronize the highlighted directories with rsync |
-| Esc | Leave Visual mode or clear search; preserve marked files |
+| Esc | Normal: clear all marks and search; Visual: finish range and keep marks |
 
 Search mode edits the query with Backspace or Ctrl+U. Enter accepts it and
 returns to Normal mode; Esc restores the previous cursor and query without
@@ -210,7 +210,8 @@ changing marked files. A query with no match reports that and restores its start
 cursor. Matching filenames are underlined. Search does not hide
 nonmatching entries in uncapped directories; capped-directory results are described below. In Visual mode, the range includes the anchor and current
 entry, excludes `..`, and adds to any preexisting marks. Press `v` or Esc to
-finish the range while keeping its marks.
+finish the range while keeping its marks. In Normal mode, Esc deselects all
+marked files in the active pane and clears the search.
 
 Function keys remain: F1 help, F2 rename, F3 viewer, F4 external editor, F5
 refresh, F6 move, F7 mkdir, F8 trash, F9 information, F10 MCD, and F12 menu.
@@ -301,7 +302,8 @@ authentication prompts; it does not read private keys or store passwords.
 The connection prompt lists recent successful targets, newest first. **Up/Down**
 recalls history; Down past the newest entry restores your unfinished draft.
 Type a prefix and press **Tab / Shift+Tab** to cycle matching saved targets,
-including their remote directory. **Left/Right, Home/End, Backspace/Delete** edit
+including their remote directory. While completion is active, **Down/Up** cycle
+forward/backward through the same matches. **Left/Right, Home/End, Backspace/Delete** edit
 the field, and **Ctrl+U** clears it. Enter is always required to connect; Esc
 cancels. Connection and initial-directory errors keep the entered text available
 for correction in the same dialog.

@@ -48,7 +48,7 @@ NORMAL / VISUAL
   *                   Invert selection
   Ctrl+A / Alt+U      Select all if unmarked; otherwise clear all marks
   + / -               Select/deselect by wildcard
-  Esc                 Leave Visual or clear search; preserve marks
+  Esc                 Normal: clear marks and search; Visual: finish, keep marks
 
 FILES AND COMMANDS
   c / Insert / Alt+C  Copy current/marked entries
@@ -148,6 +148,7 @@ Archive viewing uses your configured viewer; extraction uses Ark.
 SFTP
   s                   Connect: SSH alias [remote directory]; s disconnects
   Connection prompt   Up/Down recall history; Tab/Shift+Tab complete a prefix
+                      During completion, Down/Up cycle the same matches
   Connection editing  Left/Right, Home/End, Backspace/Delete; Ctrl+U clears
   Connection errors   Keep the input editable; correct it and press Enter again
   Connection history  Last 50 successful targets; no passwords/keys saved
@@ -1409,7 +1410,7 @@ fn draw_connection_prompt(frame: &mut Frame, prompt: &crate::connections::Prompt
             .scroll((0, scroll)),
         rows[0],
     );
-    frame.render_widget(Paragraph::new("Enter: connect  Esc: cancel  Ctrl+U: clear\nUp/Down: history  Tab/Shift+Tab: complete prefix  Left/Right: edit").style(base().fg(Color::Yellow)), rows[1]);
+    frame.render_widget(Paragraph::new("Enter: connect  Esc: cancel  Ctrl+U: clear\nUp/Down: history or active matches  Tab/Shift+Tab: complete  Left/Right: edit").style(base().fg(Color::Yellow)), rows[1]);
     frame.render_widget(
         Paragraph::new(prompt.error.as_str())
             .style(base().fg(Color::Yellow))

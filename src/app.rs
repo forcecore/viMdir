@@ -2163,13 +2163,16 @@ eval "$vimdir_shell_command""#;
             K::F(12) => self.modal = Some(Modal::Menu { cursor: 0 }),
             K::Esc => {
                 if self.visual.take().is_none() {
+                    self.selected.clear();
                     self.search.clear();
                     if self.search_results {
                         self.search_results = false;
                         self.refresh()?;
                     }
+                    self.status = "Normal mode · marks cleared".into();
+                } else {
+                    self.status = "Normal mode · marks preserved".into();
                 }
-                self.status = "Normal mode · marks preserved".into();
             }
             _ => {}
         }

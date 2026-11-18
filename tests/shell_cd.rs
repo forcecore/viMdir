@@ -1336,7 +1336,7 @@ fn colon_commands_and_history_change_the_parent_shell_directory() -> Result<()> 
 }
 
 #[test]
-fn visual_ranges_shrink_and_escape_preserves_marks() -> Result<()> {
+fn visual_escape_preserves_marks_and_normal_escape_clears_them() -> Result<()> {
     let fixture = std::env::temp_dir().join(format!(
         "vimdir-visual-{}-{}",
         std::process::id(),
@@ -1348,6 +1348,8 @@ fn visual_ranges_shrink_and_escape_preserves_marks() -> Result<()> {
             "v ends range",
             "Esc ends range",
             "existing marks",
+            "second Esc clears range",
+            "cancel search preserves marks",
             "cancel search and normal",
         ] {
             let root = fixture.join(variant);
@@ -1363,18 +1365,26 @@ fn visual_ranges_shrink_and_escape_preserves_marks() -> Result<()> {
                 fs::write(root.join(name), name)?;
             }
             let mut session = Session::launch("/bin/bash", &root, &root.join("parent-cwd"))?;
-            if variant == "cancel search and normal" {
+            let clears_marks = matches!(
+                variant,
+                "second Esc clears range" | "cancel search and normal"
+            );
+            if variant.starts_with("cancel search") {
                 let start = session.output.len();
                 session.terminal.write_all(b"/alpha\r /charlie")?;
                 session.wait_for(start, b"[SEARCH]")?;
                 let start = session.output.len();
                 session.terminal.write_all(b"\x1b")?;
                 session.wait_for(start, b"cancelled")?;
-                let start = session.output.len();
-                session.terminal.write_all(b"\x1b")?;
-                session.wait_for(start, b"marks preserved")?;
+                session.wait_for(start, b"1 marked")?;
+                if clears_marks {
+                    let start = session.output.len();
+                    session.terminal.write_all(b"\x1b")?;
+                    session.wait_for(start, b"marks cleared")?;
+                    session.wait_for(start, b"0 marked")?;
+                }
             } else {
-                if variant == "existing marks" {
+                if matches!(variant, "existing marks" | "second Esc clears range") {
                     session.terminal.write_all(b"/keep\r ")?;
                 }
                 let start = session.output.len();
@@ -1387,6 +1397,13 @@ fn visual_ranges_shrink_and_escape_preserves_marks() -> Result<()> {
                     b"\x1b"
                 })?;
                 session.wait_for(start, b"[NORMAL]")?;
+                if variant == "second Esc clears range" {
+                    session.wait_for(start, b"3 marked")?;
+                    let start = session.output.len();
+                    session.terminal.write_all(b"\x1b")?;
+                    session.wait_for(start, b"marks cleared")?;
+                    session.wait_for(start, b"0 marked")?;
+                }
             }
             let start = session.output.len();
             session.terminal.write_all(b"d")?;
@@ -1397,12 +1414,13 @@ fn visual_ranges_shrink_and_escape_preserves_marks() -> Result<()> {
             session.finish()?;
             eprintln!("Checking visual selection {variant}: {}", root.display());
             ensure!(
-                !root.join("alpha.txt").try_exists()?,
-                "Marked alpha was lost"
+                root.join("alpha.txt").try_exists()? == clears_marks,
+                "Alpha should only be trashed while marked"
             );
             ensure!(
-                root.join("bravo.txt").try_exists()? == (variant == "cancel search and normal"),
-                "Wrong range endpoint or marks cleared"
+                root.join("bravo.txt").try_exists()?
+                    == (variant == "cancel search preserves marks"),
+                "Bravo should be trashed as a marked entry or the unmarked cursor entry"
             );
             ensure!(
                 fs::read(root.join("charlie.txt"))? == b"charlie.txt",
@@ -1418,7 +1436,7 @@ fn visual_ranges_shrink_and_escape_preserves_marks() -> Result<()> {
             );
             let expected = if variant == "existing marks" {
                 3
-            } else if variant == "cancel search and normal" {
+            } else if clears_marks || variant == "cancel search preserves marks" {
                 1
             } else {
                 2
@@ -5216,6 +5234,76 @@ fn wait_connection_text(session: &mut Session, expected: &str) -> Result<()> {
         );
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn connection_completion_arrows_follow_the_visible_order() -> Result<()> {
+    let fixture = std::env::temp_dir().join(format!(
+        "vd-connect-arrows-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing connection arrow fixtures {}", fixture.display());
+    let history = fixture.join("home/.local/state/vimdir/connections.yaml");
+    fs::create_dir_all(history.parent().unwrap())?;
+    let targets = ["ops@fermi", "airflow@endu", "twap-ops@gl-dev", "ops@gl-dev"];
+    let saved = format!(
+        "connections:\n{}",
+        targets.map(|target| format!("  - {target}\n")).concat()
+    );
+    fs::write(&history, &saved)?;
+    fs::write(fixture.join("keep"), b"negative control")?;
+    let result = (|| -> Result<()> {
+        let mut session = Session::launch("/bin/bash", &fixture, &fixture.join("cwd"))?;
+        session.terminal.write_all(b"s")?;
+        wait_connection_text(&mut session, "")?;
+        for (keys, expected) in [
+            (b"\t".as_slice(), "ops@fermi"),
+            (b"\x1b[B".as_slice(), "airflow@endu"),
+            (b"\x1b[A".as_slice(), "ops@fermi"),
+            (b"\x1b[B".as_slice(), "airflow@endu"),
+            (b"\x1b[B".as_slice(), "twap-ops@gl-dev"),
+            (b"\x1b[B".as_slice(), "ops@gl-dev"),
+            (b"\x1b[A".as_slice(), "twap-ops@gl-dev"),
+            (b"\x1b[A".as_slice(), "airflow@endu"),
+            (b"\x1b[A".as_slice(), "ops@fermi"),
+        ] {
+            session.terminal.write_all(keys)?;
+            wait_connection_text(&mut session, expected)?;
+            let contents = session.screen.screen().contents();
+            let list = contents
+                .split_once("Recent connections (newest first):")
+                .context("Connection list missing")?
+                .1;
+            let mut remaining = list;
+            for target in targets {
+                remaining = remaining
+                    .split_once(target)
+                    .with_context(|| format!("Candidate {target} missing or reordered: {list}"))?
+                    .1;
+            }
+        }
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.finish()?;
+        eprintln!(
+            "Reading unchanged connection fixtures {}",
+            fixture.display()
+        );
+        ensure!(
+            fs::read_to_string(&history)? == saved,
+            "Navigation changed history"
+        );
+        ensure!(
+            fs::read(fixture.join("keep"))? == b"negative control",
+            "Navigation changed local files"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing connection arrow fixtures {}", fixture.display());
+    fs::remove_dir_all(&fixture)?;
+    result
 }
 
 #[test]

@@ -268,10 +268,18 @@ impl Prompt {
         self.error.clear();
         match key.code {
             KeyCode::Up => {
+                if self.completion.is_some() {
+                    self.complete(Direction::Newer);
+                    return;
+                }
                 self.recall(Direction::Older);
                 return;
             }
             KeyCode::Down => {
+                if self.completion.is_some() {
+                    self.complete(Direction::Older);
+                    return;
+                }
                 self.recall(Direction::Newer);
                 return;
             }
