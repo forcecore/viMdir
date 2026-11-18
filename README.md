@@ -219,6 +219,15 @@ refresh, F6 move, F7 mkdir, F8 trash, F9 information, F10 MCD, and F12 menu.
 unbound. SFTP mode fixes the layout to two panes. Alt+N/E/S/T sort by
 name/extension/size/modified; Alt+- reverses sorting. Ctrl+R also refreshes.
 
+**F12 opens the command menu for the active pane**, including SSH/SFTP
+connect/disconnect, file operations, search, selection, sorting, and navigation.
+When connected, it also offers pane switching and rsync synchronization, and
+labels Copy as upload or download. The remote pane omits local-only actions;
+fixed SFTP panes omit column-count changes. Commands use the same behavior and
+confirmations as their keyboard shortcuts. Up/Down or `j/k` moves through the
+scrolling list, PgUp/PgDn moves a page, Home/End or `g/G` jumps to either end,
+Enter runs the highlighted command, and Esc or F12 closes the menu.
+
 In text inputs, Ctrl+U clears, Backspace edits, Enter accepts, and Esc cancels.
 Paths support `~` and `~/`. Some terminals intercept Alt shortcuts; the Normal
 mode and function-key bindings provide alternatives.
@@ -350,8 +359,9 @@ Existing rename/move destinations are refused. Cross-filesystem remote moves fai
 explicitly; cross-machine moves are not implemented. **D/Shift+Delete** performs
 confirmed permanent removal, recursively for folders and without following
 symlinks. Remote `d`/Delete/F8 reports that trash is unavailable; it never turns
-into permanent deletion. Remote editing, `!`, Ark, MCD, and the command
-menu are unavailable in this version; those actions remain available locally.
+into permanent deletion. Remote editing, `!`, Ark, and MCD remain available on
+the local pane. F12 works on both panes and lists the actions available for the
+active side, including SSH/SFTP disconnect, pane switching, and rsync.
 
 **Remote preview (F3 / Enter on a file):** files strictly smaller than **10 MB
 (10,000,000 bytes)** are downloaded using remote `gzip`, then decompressed locally
@@ -782,6 +792,11 @@ plain-text negative control.
 Help tests cover F1/menu dispatch, pager arguments, viewer-association bypass,
 private temporary-file cleanup, failures, and cursor/selection/cwd preservation.
 A real `less` check verifies the default pager and searching beyond the first screen.
+
+Command-menu PTY tests check scrolling, SSH/SFTP discovery, and connection-prompt
+dispatch. The disposable SSH suite checks menu availability on both panes, remote
+rename against the filesystem, pane switching, and disconnect, with an untouched
+remote file as a negative control.
 
 Connection-prompt tests isolate state under temporary HOME/XDG directories and
 verify history recall, completion, draft restoration, Unicode editing, retained

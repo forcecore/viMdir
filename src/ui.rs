@@ -50,7 +50,7 @@ FILES AND COMMANDS
   F7                  Create directory
   F9                  File information
   F10                 MCD tree
-  F12                 Command menu
+  F12                 Command menu for the active local or remote pane
   !                   Run shell command; final cwd returns to vimdir
   :                   vimdir commands: cd [PATH], mkdir NAME, q
   q / :q              Close remote if connected; otherwise exit to shell*
@@ -60,6 +60,15 @@ FILES AND COMMANDS
   Alt+1/2/6           Local column count; disabled in SFTP mode
   Alt+N/E/S/T         Sort by name/extension/size/modified
   Alt+-              Reverse sort
+
+COMMAND MENU
+  Up/Down or j/k      Move through available commands; wrap at either end
+  PgUp/PgDn           Move a page; the menu scrolls to keep the cursor visible
+  Home/End or g/G     First / last command
+  Enter               Run the highlighted command with its usual confirmations
+  Esc / F12           Close the menu
+  SSH/SFTP            Connect, or disconnect/switch pane/rsync when connected
+  Availability        Local-only actions are omitted on the remote pane
 
 SEARCH
   Type                Find matching filename; capped directories show results
