@@ -210,10 +210,13 @@ exit "$vimdir_result""#,
             );
             thread::sleep(Duration::from_millis(10));
         }
-        // Close an expected error dialog, or clear search/selection after success.
-        self.terminal.write_all(b"\x1b")?;
-        thread::sleep(Duration::from_millis(100));
-        self.pump()?;
+        // Close an expected error dialog. Successful commands preserve marks;
+        // sending Esc in Normal mode would clear them before the next command.
+        if self.screen.screen().contents().contains("[VIEW]") {
+            let start = self.output.len();
+            self.terminal.write_all(b"\x1b")?;
+            self.wait_for(start, b"[NORMAL]")?;
+        }
         Ok(())
     }
 
