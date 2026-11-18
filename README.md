@@ -66,6 +66,7 @@ are invoked at runtime for the corresponding actions:
 | F3 / Enter / Alt+V / menu View | Configured extension viewer; otherwise `$PAGER`, or `less` when unset |
 | F1 / menu Help | `$PAGER`, or `less` when unset |
 | F4 edit | `$EDITOR`, or `vi` when unset |
+| F9 Info | Optional `file`; for SSH files, `file` and shell access on the server |
 | Trash | `gio`, as described below |
 | `x` Extract here | `ark` (Qt/KDE runtime dependencies; no Rust bindings) |
 | `C` Compress | `ark`, with support for the selected archive format |
@@ -516,6 +517,24 @@ but does not perform an archive-integrity test. Inspect Ark's messages too.
 Afterward the directory refreshes and surviving marks remain selected.
 Missing `ark` shows the same installation alert as extraction.
 
+## File information (F9)
+
+F9 in the main browser shows the highlighted entry's existing metadata and adds
+the description from **`file --brief -- PATH`** when the optional `file` command
+is available. For local entries, the metadata includes size, permissions, owner,
+group, symlink status, and modification time. Filenames are passed as literal
+arguments, including spaces, quotes, and shell metacharacters.
+
+On the SSH pane, classification runs on the server through the existing SSH
+connection; the file is not downloaded. Remote size/directory/symlink details
+remain visible if `file` is missing or shell execution is restricted. Missing
+tools are identified in the dialog; failed commands, empty output, timeouts, and
+excessive output produce an explicit diagnostic alongside the metadata. Output
+and execution time are bounded. Esc cancels an active remote information request.
+
+The F12 **File information + optional type** action uses the same behavior.
+F9 inside a copy/move destination browser still chooses its current directory.
+
 ## File operations
 
 Operations apply to marked entries, or the current entry if nothing is marked.
@@ -752,6 +771,12 @@ must be corrected in the named file, or remove the file to clear history.
 state file and directory permissions, or choose an assigned letter. Malformed
 files are rejected without replacing them. A failed jump keeps the previous
 directory; an unavailable folder can be reassigned with `m` from a valid folder.
+
+`[VIMDIR-14]` indicates that optional file identification failed, timed out,
+returned no description, or exceeded its output limit. Existing metadata remains
+available. Check `file` on the active side and, for SSH files, remote shell access
+and connection diagnostics. A missing optional `file` executable is reported as
+unavailable instead of this error.
 
 This version implements local/SFTP browsing, local MCD, and file management.
 Directory bookmarks, viewer associations and recent connection targets persist;
