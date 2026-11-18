@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn bookmarks_persist_and_separate_local_users_and_hosts() -> Result<()> {
-        let root = std::env::temp_dir().join(format!(
+        let root = files::temp_dir()?.join(format!(
             "vd-bookmarks-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()

@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeSet, VecDeque},
     fs::{self, File},
     io::{ErrorKind, Read, Write},
-    os::fd::FromRawFd,
+    os::{fd::FromRawFd, unix::ffi::OsStringExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -17,6 +17,25 @@ struct Session {
     output: Vec<u8>,
     screen: vt100::Parser,
     frames: VecDeque<(usize, String)>,
+}
+
+fn test_temp_dir() -> Result<PathBuf> {
+    let binary = std::env::var_os("VIMDIR_TEST_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_vimdir")));
+    let output = Command::new(binary).arg("--print-temp-dir").output()?;
+    ensure!(
+        output.status.success(),
+        "Temporary directory setup failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bytes = output
+        .stdout
+        .strip_suffix(b"\n")
+        .context("Temporary directory path has no terminator")?;
+    let path = PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec()));
+    eprintln!("Using private temporary directory {}", path.display());
+    Ok(path)
 }
 
 impl Session {
@@ -307,7 +326,7 @@ impl Drop for Session {
 #[test]
 fn local_browser_tab_does_not_open_files_or_enter_directories() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vd-local-tab-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -385,7 +404,7 @@ fn local_browser_tab_does_not_open_files_or_enter_directories() -> Result<()> {
 #[test]
 fn ctrl_z_restores_the_terminal_and_fg_preserves_dialog_marks_and_shell_handoff() -> Result<()> {
     use std::os::{fd::AsRawFd, unix::process::CommandExt};
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-suspend-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -614,7 +633,7 @@ fn ctrl_z_restores_the_terminal_and_fg_preserves_dialog_marks_and_shell_handoff(
 
 #[test]
 fn shell_cd_updates_browser_and_parent_shell() -> Result<()> {
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vimdir-shell-regression-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -691,7 +710,7 @@ fn shell_cd_updates_browser_and_parent_shell() -> Result<()> {
 
 #[test]
 fn deletion_confirms_current_or_marked_files_and_preserves_cancelled_files() -> Result<()> {
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vimdir-delete-regression-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -835,7 +854,7 @@ fn trash_infos(root: &Path) -> Result<BTreeSet<PathBuf>> {
 #[test]
 fn gio_failure_never_falls_back_to_permanent_deletion() -> Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vimdir-gio-failure-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -901,7 +920,7 @@ fn gio_failure_never_falls_back_to_permanent_deletion() -> Result<()> {
 #[test]
 fn gio_preserves_directory_payload_and_trashes_symlink_without_following_it() -> Result<()> {
     use std::os::unix::fs::symlink;
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vimdir-gio-tree-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -957,7 +976,7 @@ fn gio_preserves_directory_payload_and_trashes_symlink_without_following_it() ->
 
 #[test]
 fn copy_move_destinations_support_typing_nested_tree_and_cancellation() -> Result<()> {
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vimdir-destination-regression-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -1125,7 +1144,7 @@ fn copy_move_destinations_support_typing_nested_tree_and_cancellation() -> Resul
 
 #[test]
 fn vim_motions_select_the_expected_entry() -> Result<()> {
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vimdir-vim-motions-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -1173,7 +1192,7 @@ fn vim_motions_select_the_expected_entry() -> Result<()> {
 
 #[test]
 fn search_is_explicit_incremental_and_separate_from_normal_actions() -> Result<()> {
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vimdir-modal-search-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -1247,7 +1266,7 @@ fn search_is_explicit_incremental_and_separate_from_normal_actions() -> Result<(
 
 #[test]
 fn colon_commands_and_history_change_the_parent_shell_directory() -> Result<()> {
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vimdir-modal-commands-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -1340,7 +1359,7 @@ fn colon_commands_and_history_change_the_parent_shell_directory() -> Result<()> 
 
 #[test]
 fn visual_escape_preserves_marks_and_normal_escape_clears_them() -> Result<()> {
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vimdir-visual-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -1454,7 +1473,7 @@ fn visual_escape_preserves_marks_and_normal_escape_clears_them() -> Result<()> {
 
 #[test]
 fn mcd_uses_hjkl_and_an_explicit_search_mode() -> Result<()> {
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vimdir-modal-tree-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -1521,7 +1540,7 @@ fn mcd_uses_hjkl_and_an_explicit_search_mode() -> Result<()> {
 
 #[test]
 fn f9_browser_picks_or_cancels_copy_move_destinations() -> Result<()> {
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vimdir-f9-picker-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -1715,7 +1734,7 @@ fn f9_browser_picks_or_cancels_copy_move_destinations() -> Result<()> {
 
 #[test]
 fn f9_browser_shows_files_but_disables_file_actions() -> Result<()> {
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vimdir-f9-readonly-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -1825,7 +1844,7 @@ fn cross_fs_fixture() -> Result<(PathBuf, PathBuf)> {
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     );
-    let source = std::env::temp_dir().join(format!("vimdir-cross-source-{stamp}"));
+    let source = test_temp_dir()?.join(format!("vimdir-cross-source-{stamp}"));
     let target_base = std::env::var_os("VIMDIR_CROSS_FS_TEST_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
@@ -2125,7 +2144,7 @@ fn cross_filesystem_copy_failure_or_collision_preserves_sources() -> Result<()> 
 
 #[test]
 fn slow_directory_shows_ascii_spinner_and_cancels_without_stale_actions() -> Result<()> {
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vimdir-loading-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -2299,7 +2318,7 @@ fn slow_directory_shows_ascii_spinner_and_cancels_without_stale_actions() -> Res
 
 #[test]
 fn capped_browser_and_f9_search_beyond_the_display_limit() -> Result<()> {
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vimdir-limit-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -2391,7 +2410,7 @@ fn capped_browser_and_f9_search_beyond_the_display_limit() -> Result<()> {
 #[test]
 fn symlink_navigation_keeps_the_browsed_parent() -> Result<()> {
     use std::os::unix::fs::symlink;
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-link-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -2578,7 +2597,7 @@ fn symlink_navigation_keeps_the_browsed_parent() -> Result<()> {
 #[test]
 fn symlink_destination_browser_keeps_logical_navigation_and_typed_path() -> Result<()> {
     use std::os::unix::fs::symlink;
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-link-f9-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -2665,7 +2684,7 @@ fn symlink_destination_browser_keeps_logical_navigation_and_typed_path() -> Resu
 #[test]
 fn external_pager_receives_the_file_and_returns_without_an_extra_prompt() -> Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-pager-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -2828,7 +2847,7 @@ exit "${PAGER_EXIT_CODE:-0}"
 
 #[test]
 fn invalid_or_missing_pager_reports_an_error_and_restores_the_browser() -> Result<()> {
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vd-pager-error-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -2894,7 +2913,7 @@ fn invalid_or_missing_pager_reports_an_error_and_restores_the_browser() -> Resul
 
 #[test]
 fn real_less_binary_prompt_explains_choices_and_default() -> Result<()> {
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vd-less-prompt-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -2996,7 +3015,7 @@ fn real_less_binary_prompt_explains_choices_and_default() -> Result<()> {
 fn configured_extension_viewers_receive_literal_arguments_and_unmatched_files_use_pager()
 -> Result<()> {
     use std::os::unix::{ffi::OsStringExt, fs::PermissionsExt};
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-config-viewer-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -3146,7 +3165,7 @@ IFS= read -r response
 
 #[test]
 fn missing_configured_viewer_does_not_silently_use_the_pager() -> Result<()> {
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vd-viewer-missing-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -3211,7 +3230,7 @@ fn missing_configured_viewer_does_not_silently_use_the_pager() -> Result<()> {
 
 #[test]
 fn shell_filename_arguments_preserve_the_highlighted_path() -> Result<()> {
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vd-shell-path-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -3250,7 +3269,7 @@ fn shell_filename_arguments_preserve_the_highlighted_path() -> Result<()> {
 #[test]
 fn shell_filename_arguments_cover_marks_copy_first_path_and_cancellation() -> Result<()> {
     use std::os::unix::{ffi::OsStringExt, fs::symlink};
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-shell-args-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -3417,7 +3436,7 @@ fn shell_filename_arguments_cover_marks_copy_first_path_and_cancellation() -> Re
 #[test]
 fn extract_shortcut_passes_ark_flags_and_selected_paths() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vd-extract-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -3585,7 +3604,7 @@ printf 'extracted fixture' > "$ARK_RECORD/extracted.txt"
 #[test]
 fn extract_shortcut_alerts_for_missing_ark_and_does_not_run_in_other_modes() -> Result<()> {
     use std::os::unix::fs::symlink;
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vd-no-ark-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -3694,7 +3713,7 @@ fn extract_shortcut_alerts_for_missing_ark_and_does_not_run_in_other_modes() -> 
 #[test]
 fn compression_dialog_selects_formats_previews_names_and_protects_existing_outputs() -> Result<()> {
     use std::os::unix::{ffi::OsStringExt, fs::PermissionsExt};
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-compress-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -3896,7 +3915,7 @@ printf 'compressed fixture' > "$archive"
 #[test]
 fn compression_failures_preserve_sources_and_clean_working_folders() -> Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-compress-errors-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -4006,7 +4025,7 @@ fn compression_failures_preserve_sources_and_clean_working_folders() -> Result<(
 
 #[test]
 fn compression_with_real_ark_preserves_contents_in_all_four_formats() -> Result<()> {
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-real-ark-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -4822,6 +4841,11 @@ exec {} "$@"
         }
         let cache_path = PathBuf::from(fs::read_to_string(local.join("cache-path"))?);
         let cache = cache_path.parent().unwrap().parent().unwrap().to_path_buf();
+        let private_root = temporary.join(format!("vimdir-{}", unsafe { libc::getuid() }));
+        ensure!(
+            cache.parent() == Some(private_root.as_path()),
+            "Preview escaped the private per-user directory"
+        );
         eprintln!("Reading preview cache {}", cache.display());
         ensure!(
             cache_path.file_name() == Some(std::ffi::OsStr::new(name)),
@@ -4921,7 +4945,7 @@ exec {} "$@"
         "Filename was executed"
     );
     session.finish()?;
-    for entry in fs::read_dir(&temporary)? {
+    for entry in fs::read_dir(temporary.join(format!("vimdir-{}", unsafe { libc::getuid() })))? {
         let path = entry?.path();
         ensure!(
             !path
@@ -4943,7 +4967,7 @@ exec {} "$@"
 #[test]
 fn help_uses_the_pager_for_f1_and_menu_and_cleans_up_after_errors() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-help-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -5029,8 +5053,13 @@ exit "${HELP_EXIT_STATUS:-0}"
                 eprintln!("Reading help pager records in {}", root.display());
                 let help = PathBuf::from(fs::read_to_string(root.join("help-path"))?);
                 ensure!(
-                    help.parent() == Some(temporary.as_path()),
-                    "Help ignored TMPDIR"
+                    help.parent()
+                        == Some(
+                            temporary
+                                .join(format!("vimdir-{}", unsafe { libc::getuid() }))
+                                .as_path()
+                        ),
+                    "Help ignored the per-user TMPDIR directory"
                 );
                 ensure!(
                     fs::metadata(&help)?.permissions().mode() & 0o777 == 0o600,
@@ -5115,7 +5144,7 @@ exit "${HELP_EXIT_STATUS:-0}"
 #[test]
 fn help_defaults_to_real_less_and_searches_beyond_the_first_screen() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-help-less-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -5190,12 +5219,18 @@ fn help_defaults_to_real_less_and_searches_beyond_the_first_screen() -> Result<(
 }
 
 fn wait_for_help_cleanup(temporary: &Path) -> Result<()> {
-    // The shell wrapper also keeps its cwd handoff file in TMPDIR until exit.
+    let temporary = temporary.join(format!("vimdir-{}", unsafe { libc::getuid() }));
+    ensure!(
+        temporary.is_dir(),
+        "Private temporary directory was never created: {}",
+        temporary.display()
+    );
+    // The shell wrapper keeps its cwd handoff in the same private directory.
     // Terminal restoration can precede cleanup; await actual filesystem state.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let mut remaining = Vec::new();
-        for entry in fs::read_dir(temporary)? {
+        for entry in fs::read_dir(&temporary)? {
             let entry = entry?;
             if entry
                 .file_name()
@@ -5237,6 +5272,121 @@ fn wait_connection_text(session: &mut Session, expected: &str) -> Result<()> {
         );
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn runtime_logs_help_and_shell_handoff_share_the_private_uid_directory() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = test_temp_dir()?.join(format!(
+        "vd-temp-layout-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    let base = fixture.join("temporary");
+    let root = fixture.join("work");
+    let private = base.join(format!("vimdir-{}", unsafe { libc::getuid() }));
+    eprintln!("Writing temporary-layout fixtures {}", fixture.display());
+    fs::create_dir_all(root.join("home"))?;
+    fs::create_dir(&base)?;
+    fs::write(base.join("keep"), b"negative control")?;
+    let pager = fixture.join("pager");
+    fs::write(
+        &pager,
+        "#!/bin/sh\nprintf '%s' \"$1\" > \"$TEMP_RECORD/help-path\"\nprintf 'TEMP_PAGER_READY\\n'\nIFS= read -r ignored\n",
+    )?;
+    fs::set_permissions(&pager, fs::Permissions::from_mode(0o700))?;
+    let result = (|| -> Result<()> {
+        let path = std::env::var_os("PATH").context("PATH missing")?;
+        let mut session = Session::launch_with_env(
+            "/bin/bash",
+            &root,
+            &fixture.join("cwd"),
+            &path,
+            &[
+                ("TMPDIR", base.as_os_str()),
+                ("PAGER", pager.as_os_str()),
+                ("TEMP_RECORD", fixture.as_os_str()),
+            ],
+        )?;
+        ensure!(
+            fs::symlink_metadata(&private)?.is_dir(),
+            "Private UID directory missing"
+        );
+        ensure!(
+            fs::metadata(&private)?.permissions().mode() & 0o777 == 0o700,
+            "Private temp root is accessible to other users"
+        );
+        let names: Vec<_> = fs::read_dir(&private)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<_>>()?;
+        ensure!(
+            names
+                .iter()
+                .any(|name| name.to_string_lossy().ends_with(".log")),
+            "Session log was never created"
+        );
+        ensure!(
+            names
+                .iter()
+                .any(|name| name.to_string_lossy().starts_with("vimdir-cwd.")),
+            "Shell handoff was never created"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1bOP")?;
+        session.wait_for(start, b"TEMP_PAGER_READY")?;
+        eprintln!(
+            "Reading help path fixture {}",
+            fixture.join("help-path").display()
+        );
+        let help = PathBuf::from(fs::read_to_string(fixture.join("help-path"))?);
+        ensure!(
+            help.parent() == Some(private.as_path()),
+            "Help was created outside the UID directory: {}",
+            help.display()
+        );
+        ensure!(
+            fs::read_to_string(&help)?.contains("vimdir · Modal Rust edition"),
+            "Help cleanup check would be vacuous"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        wait_for_help_cleanup(&base)?;
+        ensure!(!help.exists(), "Help file was not removed");
+        session.finish()?;
+        let remaining: Vec<_> = fs::read_dir(&private)?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<std::io::Result<_>>()?;
+        ensure!(
+            remaining.len() == 1 && remaining[0].extension() == Some(std::ffi::OsStr::new("log")),
+            "Transient files remain after exit: {remaining:?}"
+        );
+        let mut top: Vec<_> = fs::read_dir(&base)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<_>>()?;
+        top.sort();
+        let mut expected = vec![
+            std::ffi::OsString::from("keep"),
+            private.file_name().unwrap().to_owned(),
+        ];
+        expected.sort();
+        ensure!(
+            top == expected,
+            "Vimdir littered the temporary base: {top:?}"
+        );
+        eprintln!(
+            "Reading temporary-layout negative control {}",
+            base.join("keep").display()
+        );
+        ensure!(
+            fs::read(base.join("keep"))? == b"negative control",
+            "Temporary cleanup touched an unrelated file"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing temporary-layout fixtures {}", fixture.display());
+    fs::remove_dir_all(fixture)?;
+    result
 }
 
 fn wait_for_listing_ready(session: &mut Session) -> Result<()> {
@@ -5281,7 +5431,7 @@ fn jump_to_directory_bookmark(session: &mut Session, letter: u8, marker: &[u8]) 
 #[test]
 fn directory_bookmarks_show_slots_persist_overwrite_and_work_in_destination_browser() -> Result<()>
 {
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vd-bookmark-ui-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -5474,6 +5624,7 @@ fn directory_bookmarks_show_slots_persist_overwrite_and_work_in_destination_brow
 #[test]
 #[ignore = "Run through tests/sftp_e2e.py or tests/sftp_localhost.py"]
 fn sftp_remote_directory_bookmarks_are_scoped_and_work_in_move_destination_browser() -> Result<()> {
+    use std::os::unix::fs::FileTypeExt;
     let fixture =
         PathBuf::from(std::env::var_os("VIMDIR_SFTP_FIXTURE").context("Use an SFTP test runner")?);
     let host = std::env::var("VIMDIR_SFTP_TEST_HOST").unwrap_or_else(|_| "vimdir-e2e".into());
@@ -5481,6 +5632,8 @@ fn sftp_remote_directory_bookmarks_are_scoped_and_work_in_move_destination_brows
     let remote = fixture.join("bookmark-remote");
     let destination = remote.join("saved folder");
     let state = local.join("state");
+    let temporary = fixture.join("bt");
+    let private = temporary.join(format!("vimdir-{}", unsafe { libc::getuid() }));
     eprintln!(
         "Writing SSH bookmark fixtures {} and {}",
         local.display(),
@@ -5488,6 +5641,7 @@ fn sftp_remote_directory_bookmarks_are_scoped_and_work_in_move_destination_brows
     );
     fs::create_dir_all(local.join("home"))?;
     fs::create_dir_all(&destination)?;
+    fs::create_dir(&temporary)?;
     fs::write(local.join("local-only.txt"), b"local negative control")?;
     fs::write(remote.join("remote-keep.txt"), b"remote negative control")?;
     fs::write(remote.join("move-source.txt"), b"remote move payload")?;
@@ -5498,7 +5652,10 @@ fn sftp_remote_directory_bookmarks_are_scoped_and_work_in_move_destination_brows
     let path = std::env::join_paths(std::iter::once(fixture.join("bin")).chain(
         std::env::split_paths(&std::env::var_os("PATH").context("PATH missing")?),
     ))?;
-    let environment = [("XDG_STATE_HOME", state.as_os_str())];
+    let environment = [
+        ("XDG_STATE_HOME", state.as_os_str()),
+        ("TMPDIR", temporary.as_os_str()),
+    ];
     let mut session =
         Session::launch_with_env("/bin/bash", &local, &local.join("cwd"), &path, &environment)?;
     save_directory_bookmark(&mut session, b'a')?;
@@ -5507,6 +5664,25 @@ fn sftp_remote_directory_bookmarks_are_scoped_and_work_in_move_destination_brows
         .terminal
         .write_all(format!("s{host} '{}'\r", remote.display()).as_bytes())?;
     session.wait_for(start, b"remote-keep.txt")?;
+    let controls: Vec<_> = fs::read_dir(&private)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("ssh-")
+        })
+        .collect();
+    ensure!(
+        controls.len() == 1,
+        "SSH control directory was not created in the private UID root: {controls:?}"
+    );
+    ensure!(
+        fs::metadata(controls[0].join("s"))?.file_type().is_socket(),
+        "SSH control-path check would be vacuous"
+    );
     let start = session.output.len();
     session.terminal.write_all(b"'")?;
     session.wait_for(start, b"No saved bookmarks")?;
@@ -5622,6 +5798,18 @@ fn sftp_remote_directory_bookmarks_are_scoped_and_work_in_move_destination_brows
         remote.join("remote-keep.txt").display()
     );
     ensure!(
+        fs::read_dir(&private)?.all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("ssh-")),
+        "SSH control directories leaked after exit"
+    );
+    ensure!(
+        fs::read_dir(&temporary)?.count() == 1,
+        "SSH wrote outside the private UID root"
+    );
+    ensure!(
         fs::read(local.join("local-only.txt"))? == b"local negative control",
         "Bookmarks modified unrelated local data"
     );
@@ -5638,7 +5826,7 @@ fn sftp_remote_directory_bookmarks_are_scoped_and_work_in_move_destination_brows
 
 #[test]
 fn bookmark_delete_uses_highlighted_slot_in_both_lists_and_persists() -> Result<()> {
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vd-bookmark-delete-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -5803,7 +5991,7 @@ fn choose_menu_label(session: &mut Session, labels: &[String], prefix: &str) -> 
 
 #[test]
 fn command_menu_exposes_local_actions_and_opens_the_ssh_prompt() -> Result<()> {
-    let root = std::env::temp_dir().join(format!(
+    let root = test_temp_dir()?.join(format!(
         "vd-menu-local-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -6015,7 +6203,7 @@ fn sftp_remote_command_menu_shows_available_actions_and_dispatches_them() -> Res
 
 #[test]
 fn connection_completion_arrows_follow_the_visible_order() -> Result<()> {
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-connect-arrows-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -6086,7 +6274,7 @@ fn connection_completion_arrows_follow_the_visible_order() -> Result<()> {
 #[test]
 fn connection_prompt_recalls_completes_edits_and_preserves_failed_input() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let fixture = std::env::temp_dir().join(format!(
+    let fixture = test_temp_dir()?.join(format!(
         "vd-connect-prompt-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()

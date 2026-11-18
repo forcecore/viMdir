@@ -2,10 +2,10 @@ use anyhow::{Context, Result, bail};
 use std::{
     ffi::CString,
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{ErrorKind, Write},
     os::unix::{
         ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     },
     path::{Component, Path, PathBuf},
     process::Command,
@@ -15,8 +15,41 @@ use std::{
 
 static LOG: Mutex<Option<File>> = Mutex::new(None);
 
+pub fn temp_dir() -> Result<PathBuf> {
+    private_temp_dir(&std::env::temp_dir(), unsafe { libc::getuid() })
+}
+
+fn private_temp_dir(base: &Path, uid: u32) -> Result<PathBuf> {
+    if !base.is_absolute() {
+        bail!(
+            "Temporary base directory must be absolute: {}",
+            base.display()
+        );
+    }
+    let directory = base.join(format!("vimdir-{uid}"));
+    trace("WRITE private temporary directory", &directory)?;
+    match fs::DirBuilder::new().mode(0o700).create(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Create temporary directory {}", directory.display()));
+        }
+    }
+    trace("READ private temporary directory metadata", &directory)?;
+    let metadata = fs::symlink_metadata(&directory)?;
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.permissions().mode() & 0o777 != 0o700
+    {
+        bail!(
+            "Temporary directory {} must be a real directory owned by UID {uid} with mode 0700",
+            directory.display()
+        );
+    }
+    Ok(directory)
+}
+
 pub fn init_log() -> Result<PathBuf> {
-    let path = std::env::temp_dir().join(format!(
+    let path = temp_dir()?.join(format!(
         "vimdir-{}-{}-{}.log",
         unsafe { libc::getuid() },
         std::process::id(),
@@ -32,6 +65,58 @@ pub fn init_log() -> Result<PathBuf> {
     *LOG.lock().unwrap() = Some(file);
     trace("WRITE log", &path)?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod temporary_directory_tests {
+    use super::*;
+
+    #[test]
+    fn private_temporary_directory_rejects_symlinks_permissions_and_wrong_owner() -> Result<()> {
+        let uid = unsafe { libc::getuid() };
+        let fixture = temp_dir()?.join(format!(
+            "temp-root-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        eprintln!("Writing temporary-directory fixtures {}", fixture.display());
+        fs::create_dir(&fixture)?;
+        let result = (|| -> Result<()> {
+            let directory = private_temp_dir(&fixture, uid)?;
+            assert_eq!(directory, fixture.join(format!("vimdir-{uid}")));
+            assert_eq!(private_temp_dir(&fixture, uid)?, directory);
+            let metadata = fs::symlink_metadata(&directory)?;
+            assert_eq!(metadata.uid(), uid);
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
+            fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
+            assert!(private_temp_dir(&fixture, uid).is_err());
+            fs::remove_dir(&directory)?;
+            let target = fixture.join("untouched");
+            fs::create_dir(&target)?;
+            fs::write(target.join("keep"), b"negative control")?;
+            symlink(&target, &directory)?;
+            assert!(private_temp_dir(&fixture, uid).is_err());
+            fs::remove_file(&directory)?;
+            fs::write(&directory, b"regular file")?;
+            assert!(private_temp_dir(&fixture, uid).is_err());
+            assert!(private_temp_dir(&fixture, uid + 1).is_err());
+            assert!(private_temp_dir(Path::new("relative"), uid).is_err());
+            eprintln!(
+                "Reading temporary-directory negative control {}",
+                target.join("keep").display()
+            );
+            assert_eq!(fs::read(target.join("keep"))?, b"negative control");
+            Ok(())
+        })();
+        eprintln!(
+            "Removing temporary-directory fixtures {}",
+            fixture.display()
+        );
+        fs::remove_dir_all(fixture)?;
+        result
+    }
 }
 
 pub fn trace(action: &str, path: &Path) -> Result<()> {

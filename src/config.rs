@@ -226,7 +226,7 @@ viewers:
 
     #[test]
     fn missing_config_is_optional_but_an_invalid_existing_file_names_its_path() {
-        let directory = std::env::temp_dir().join(format!(
+        let directory = files::temp_dir().unwrap().join(format!(
             "vd-config-unit-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

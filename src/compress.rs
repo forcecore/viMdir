@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn publication_never_replaces_a_destination_created_while_compressing() -> Result<()> {
-        let directory = std::env::temp_dir().join(format!(
+        let directory = files::temp_dir()?.join(format!(
             "vd-publish-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()

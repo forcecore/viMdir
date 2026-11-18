@@ -39,8 +39,9 @@ $PROMPT_COMMAND}" ;;
 }
 
 vimdir() {
-    local vimdir_handoff vimdir_result vimdir_destination
-    vimdir_handoff=$(mktemp "${TMPDIR:-/tmp}/vimdir-cwd.XXXXXXXXXX") || return
+    local vimdir_handoff vimdir_result vimdir_destination vimdir_temporary
+    vimdir_temporary=$(command "${VIMDIR_BIN:-vimdir}" --print-temp-dir) || return
+    vimdir_handoff=$(mktemp "$vimdir_temporary/vimdir-cwd.XXXXXXXXXX") || return
     _vimdir_watch_cwd "$vimdir_handoff"
     command "${VIMDIR_BIN:-vimdir}" --cwd-file "$vimdir_handoff" "$@"
     vimdir_result=$?

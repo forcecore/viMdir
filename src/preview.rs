@@ -42,7 +42,7 @@ pub fn check_size(size_bytes: u64) -> Result<()> {
 impl Prepared {
     fn new(source: &Path) -> Result<Self> {
         let name = source.file_name().context("Preview needs a filename")?;
-        let directory = std::env::temp_dir().join(format!(
+        let directory = files::temp_dir()?.join(format!(
             "vimdir-preview-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -221,7 +221,7 @@ mod tests {
 
             let prefix = format!("vimdir-preview-{}-", std::process::id());
             let caches = || -> Result<Vec<PathBuf>> {
-                let mut paths = fs::read_dir(std::env::temp_dir())?
+                let mut paths = fs::read_dir(files::temp_dir()?)?
                     .map(|entry| entry.map(|entry| entry.path()))
                     .collect::<std::io::Result<Vec<_>>>()?;
                 paths.retain(|path| path.file_name().unwrap().to_string_lossy().starts_with(&prefix));

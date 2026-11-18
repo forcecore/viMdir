@@ -141,14 +141,14 @@ impl Remote {
             .worker_threads(1)
             .enable_all()
             .build()?;
-        let dir = std::env::temp_dir().join(format!(
-            "vimdir-ssh-{}-{}",
+        let dir = files::temp_dir()?.join(format!(
+            "ssh-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         ));
         files::trace("WRITE private SSH control folder", &dir)?;
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        let control = dir.join("socket");
+        let control = dir.join("s");
         let result = runtime.block_on(async {
             let mut child = tokio::process::Command::new("ssh")
                 .args([

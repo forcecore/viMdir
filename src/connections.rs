@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn recent_connections_persist_deduplicate_and_bound_history_without_losing_valid_data()
     -> Result<()> {
-        let root = std::env::temp_dir().join(format!(
+        let root = files::temp_dir()?.join(format!(
             "vd-connections-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()

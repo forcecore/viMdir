@@ -883,7 +883,7 @@ impl App {
     }
 
     fn help(&mut self, terminal: &mut Screen) -> Result<()> {
-        let path = std::env::temp_dir().join(format!(
+        let path = files::temp_dir()?.join(format!(
             "vimdir-help-{}-{}.txt",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
@@ -2527,6 +2527,16 @@ pub fn run() -> Result<()> {
     let mut start = None;
     let mut cwd_file = None;
     while let Some(arg) = args.next() {
+        // The shell wrapper shares the exact same path and ownership checks.
+        if arg == "--print-temp-dir" {
+            if start.is_some() || cwd_file.is_some() || args.next().is_some() {
+                bail!("--print-temp-dir takes no other arguments");
+            }
+            let directory = files::temp_dir()?;
+            io::stdout().write_all(directory.as_os_str().as_encoded_bytes())?;
+            io::stdout().write_all(b"\n")?;
+            return Ok(());
+        }
         if arg == "--help" || arg == "-h" {
             println!(
                 "vimdir [DIRECTORY] [--cwd-file FILE]\n\nModal terminal file manager. q closes remote (with confirmation), or exits locally.\nCtrl+Q / Alt+X exits to the local shell directory. F1 opens help in $PAGER / less.\n/ searches; : opens vimdir commands; ! runs shell commands.\ns connects SFTP with recent-target history and Tab completion.\nSource shell/vimdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit."
