@@ -966,7 +966,7 @@ fn copy_move_destinations_support_typing_nested_tree_and_cancellation() -> Resul
     let result = (|| -> Result<()> {
         let operations: &[(&str, &[u8])] = &[
             ("copy", b"c"),
-            ("move", b"m"),
+            ("move", b"M"),
             ("copy", b"\x1bc"),
             ("move", b"\x1bm"),
         ];
@@ -1529,7 +1529,7 @@ fn f9_browser_picks_or_cancels_copy_move_destinations() -> Result<()> {
     fs::create_dir(&fixture)?;
     let result = (|| -> Result<()> {
         let mut case_index = 0;
-        for (operation, shortcut) in [("copy", b"c"), ("move", b"m")] {
+        for (operation, shortcut) in [("copy", b"c"), ("move", b"M")] {
             for marked in [false, true] {
                 for mode in [
                     "choose",
@@ -1754,7 +1754,7 @@ fn f9_browser_shows_files_but_disables_file_actions() -> Result<()> {
             b"-",
             b"*",
             b"\x01",
-            b"m",
+            b"M",
             b"r",
             b"d",
             b"D",
@@ -1861,7 +1861,7 @@ fn cross_filesystem_move_requires_confirmation_before_copying() -> Result<()> {
             fs::write(source.join("keep.txt"), b"unselected control")?;
             let mut session = Session::launch("/bin/bash", &source, &source.join("parent-cwd"))?;
             let start = session.output.len();
-            session.terminal.write_all(b"/alpha\rm")?;
+            session.terminal.write_all(b"/alpha\rM")?;
             session.wait_for(start, b"[INPUT]")?;
             session.terminal.write_all(b"\x15")?;
             session
@@ -1954,7 +1954,7 @@ fn cross_filesystem_batch_moves_files_directories_and_symlinks() -> Result<()> {
             fs::create_dir(&local)?;
             let mut session = Session::launch("/bin/bash", &source, &source.join("parent-cwd"))?;
             let start = session.output.len();
-            session.terminal.write_all(b"/vooy\r /bravo\r /link\r m")?;
+            session.terminal.write_all(b"/vooy\r /bravo\r /link\r M")?;
             session.wait_for(start, b"[INPUT]")?;
             session.terminal.write_all(b"\x15")?;
             session
@@ -2062,7 +2062,7 @@ fn cross_filesystem_copy_failure_or_collision_preserves_sources() -> Result<()> 
             };
             let mut session = Session::launch("/bin/bash", &source, &source.join("parent-cwd"))?;
             let start = session.output.len();
-            session.terminal.write_all(b"/alpha\rm")?;
+            session.terminal.write_all(b"/alpha\rM")?;
             session.wait_for(start, b"[INPUT]")?;
             session.terminal.write_all(b"\x15")?;
             session
@@ -4302,7 +4302,7 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     session.terminal.write_all(b":mkdir 'move dest'\r")?;
     session.wait_remote_complete(start)?;
     let start = session.output.len();
-    session.terminal.write_all(b"\x01/renamed\rm")?;
+    session.terminal.write_all(b"\x01/renamed\rM")?;
     session.wait_for(start, b"[INPUT]")?;
     let start = session.output.len();
     session.terminal.write_all(b"\x15move dest\r")?;
@@ -5239,6 +5239,370 @@ fn wait_connection_text(session: &mut Session, expected: &str) -> Result<()> {
     }
 }
 
+fn wait_for_listing_ready(session: &mut Session) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        session.pump()?;
+        let screen = session.screen.screen().contents();
+        if !screen.contains("reading directory") && !screen.contains("reading dir ") {
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "Directory listing did not finish: {screen}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn save_directory_bookmark(session: &mut Session, letter: u8) -> Result<()> {
+    wait_for_listing_ready(session)?;
+    let start = session.output.len();
+    session.terminal.write_all(b"m")?;
+    session.wait_for(start, b"Set bookmark")?;
+    let start = session.output.len();
+    session.terminal.write_all(&[letter])?;
+    session.wait_for(
+        start,
+        format!("Bookmark {} saved", letter as char).as_bytes(),
+    )
+}
+
+fn jump_to_directory_bookmark(session: &mut Session, letter: u8, marker: &[u8]) -> Result<()> {
+    wait_for_listing_ready(session)?;
+    let start = session.output.len();
+    session.terminal.write_all(b"'")?;
+    session.wait_for(start, b"Jump to bookmark")?;
+    let start = session.output.len();
+    session.terminal.write_all(&[letter])?;
+    session.wait_for(start, marker)
+}
+
+#[test]
+fn directory_bookmarks_show_slots_persist_overwrite_and_work_in_destination_browser() -> Result<()>
+{
+    let root = std::env::temp_dir().join(format!(
+        "vd-bookmark-ui-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    let source = root.join("source");
+    let destination = root.join("destination space");
+    let alias = root.join("logical-destination");
+    let state = root.join("state");
+    eprintln!("Writing bookmark UI fixtures {}", root.display());
+    fs::create_dir_all(source.join("home"))?;
+    fs::create_dir(&destination)?;
+    std::os::unix::fs::symlink(&destination, &alias)?;
+    fs::write(source.join("payload.txt"), b"copy payload")?;
+    fs::write(source.join("move-only.txt"), b"move payload")?;
+    fs::write(source.join("source-keep.txt"), b"source negative control")?;
+    fs::write(
+        destination.join("dest-marker.txt"),
+        b"destination negative control",
+    )?;
+    let result = (|| -> Result<()> {
+        let path = std::env::var_os("PATH").context("PATH missing")?;
+        let environment = [("XDG_STATE_HOME", state.as_os_str())];
+        let mut session =
+            Session::launch_with_env("/bin/bash", &source, &root.join("cwd"), &path, &environment)?;
+        let start = session.output.len();
+        session.terminal.write_all(b"'")?;
+        session.wait_for(start, b"No saved bookmarks")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"/payload\r m")?;
+        session.wait_for(start, b"Set bookmark")?;
+        session.wait_for(start, b"[empty]")?;
+        session.wait_for(start, b"Choose a-z")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"b")?;
+        session.wait_for(start, b"Bookmark b saved")?;
+        ensure!(
+            session.screen.screen().contents().contains("1 marked"),
+            "Saving a bookmark cleared file marks"
+        );
+        save_directory_bookmark(&mut session, b'c')?;
+        let start = session.output.len();
+        session
+            .terminal
+            .write_all(format!(":cd '{}'\r", destination.display()).as_bytes())?;
+        session.wait_for(start, b"dest-marker.txt")?;
+        save_directory_bookmark(&mut session, b'a')?;
+        let start = session.output.len();
+        session.terminal.write_all(b"m")?;
+        session.wait_for(start, b"Set bookmark")?;
+        ensure!(
+            session
+                .screen
+                .screen()
+                .contents()
+                .contains(&format!("a  {}", destination.display())),
+            "Set dialog did not show occupied a slot"
+        );
+        ensure!(
+            session
+                .screen
+                .screen()
+                .contents()
+                .contains(&format!("c  {}", source.display())),
+            "Set dialog did not show the slot about to be overwritten"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"c")?;
+        session.wait_for(start, b"Bookmark c saved")?;
+        jump_to_directory_bookmark(&mut session, b'b', b"payload.txt")?;
+        jump_to_directory_bookmark(&mut session, b'c', b"dest-marker.txt")?;
+        let start = session.output.len();
+        session
+            .terminal
+            .write_all(format!(":cd '{}'\r", alias.display()).as_bytes())?;
+        session.wait_for(start, b"dest-marker.txt")?;
+        save_directory_bookmark(&mut session, b'z')?;
+        session.finish()?;
+        let history = state.join("vimdir/bookmarks.yaml");
+        eprintln!("Reading persisted bookmark UI state {}", history.display());
+        let saved = fs::read(&history)?;
+        let mut session = Session::launch_with_env(
+            "/bin/bash",
+            &source,
+            &root.join("cwd-again"),
+            &path,
+            &environment,
+        )?;
+        let start = session.output.len();
+        session.terminal.write_all(b"'")?;
+        session.wait_for(start, b"Jump to bookmark")?;
+        session.wait_for(start, b"logical-destination")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"q")?;
+        session.wait_for(start, b"Bookmark q is not set")?;
+        ensure!(
+            fs::read(&history)? == saved,
+            "Missing bookmark lookup modified storage"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"m")?;
+        session.wait_for(start, b"Set bookmark")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[F")?;
+        session.wait_for(start, b"logical-destination")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        ensure!(
+            fs::read(&history)? == saved,
+            "Cancelling the slot list overwrote a bookmark"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"/payload\rc\x1b[20~")?;
+        session.wait_for(start, b"[DESTINATION]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"'")?;
+        session.wait_for(start, b"Jump to bookmark")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[DESTINATION]")?;
+        jump_to_directory_bookmark(&mut session, b'a', b"dest-marker.txt")?;
+        save_directory_bookmark(&mut session, b'y')?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[20~")?;
+        session.wait_for(start, b"[INPUT]")?;
+        ensure!(
+            !destination.join("payload.txt").exists(),
+            "Bookmark chooser executed the copy before destination confirmation"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, b"Done")?;
+        eprintln!(
+            "Reading bookmark copy result {}",
+            destination.join("payload.txt").display()
+        );
+        ensure!(
+            fs::read(destination.join("payload.txt"))? == b"copy payload",
+            "Bookmark copy used the wrong directory"
+        );
+        ensure!(
+            fs::read(source.join("payload.txt"))? == b"copy payload",
+            "Bookmark copy removed its source"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"/move-only\rM\x1b[20~")?;
+        session.wait_for(start, b"[DESTINATION]")?;
+        jump_to_directory_bookmark(&mut session, b'y', b"payload.txt")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[20~")?;
+        session.wait_for(start, b"[INPUT]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, b"Done")?;
+        ensure!(
+            !source.join("move-only.txt").exists(),
+            "M did not move the source"
+        );
+        ensure!(
+            fs::read(destination.join("move-only.txt"))? == b"move payload",
+            "M moved to the wrong bookmark directory"
+        );
+        jump_to_directory_bookmark(&mut session, b'z', b"dest-marker.txt")?;
+        session.finish()?;
+        ensure!(
+            fs::read_to_string(root.join("cwd-again"))? == format!("{}\n", destination.display()),
+            "Persisted bookmark did not navigate after restart"
+        );
+        ensure!(
+            fs::read(source.join("source-keep.txt"))? == b"source negative control",
+            "Bookmarks changed an unrelated source"
+        );
+        ensure!(
+            fs::read(destination.join("dest-marker.txt"))? == b"destination negative control",
+            "Bookmarks changed an unrelated destination"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing bookmark UI fixtures {}", root.display());
+    fs::remove_dir_all(&root)?;
+    result
+}
+
+#[test]
+#[ignore = "Run through tests/sftp_e2e.py or tests/sftp_localhost.py"]
+fn sftp_remote_directory_bookmarks_are_scoped_and_work_in_move_destination_browser() -> Result<()> {
+    let fixture =
+        PathBuf::from(std::env::var_os("VIMDIR_SFTP_FIXTURE").context("Use an SFTP test runner")?);
+    let host = std::env::var("VIMDIR_SFTP_TEST_HOST").unwrap_or_else(|_| "vimdir-e2e".into());
+    let local = fixture.join("bookmark-local");
+    let remote = fixture.join("bookmark-remote");
+    let destination = remote.join("saved folder");
+    let state = local.join("state");
+    eprintln!(
+        "Writing SSH bookmark fixtures {} and {}",
+        local.display(),
+        remote.display()
+    );
+    fs::create_dir_all(local.join("home"))?;
+    fs::create_dir_all(&destination)?;
+    fs::write(local.join("local-only.txt"), b"local negative control")?;
+    fs::write(remote.join("remote-keep.txt"), b"remote negative control")?;
+    fs::write(remote.join("move-source.txt"), b"remote move payload")?;
+    fs::write(
+        destination.join("dest-keep.txt"),
+        b"destination negative control",
+    )?;
+    let path = std::env::join_paths(std::iter::once(fixture.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").context("PATH missing")?),
+    ))?;
+    let environment = [("XDG_STATE_HOME", state.as_os_str())];
+    let mut session =
+        Session::launch_with_env("/bin/bash", &local, &local.join("cwd"), &path, &environment)?;
+    save_directory_bookmark(&mut session, b'a')?;
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(format!("s{host} '{}'\r", remote.display()).as_bytes())?;
+    session.wait_for(start, b"remote-keep.txt")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"'")?;
+    session.wait_for(start, b"No saved bookmarks")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(start, b"[NORMAL]")?;
+    save_directory_bookmark(&mut session, b'b')?;
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(format!(":cd '{}'\r", destination.display()).as_bytes())?;
+    session.wait_for(start, b"dest-keep.txt")?;
+    save_directory_bookmark(&mut session, b'a')?;
+    jump_to_directory_bookmark(&mut session, b'b', b"move-source.txt")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"/move-source\rM")?;
+    session.wait_for(start, b"Move to directory")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b[20~")?;
+    session.wait_for(start, b"[DESTINATION]")?;
+    wait_for_listing_ready(&mut session)?;
+    jump_to_directory_bookmark(&mut session, b'a', b"dest-keep.txt")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b[20~")?;
+    session.wait_for(start, b"[INPUT]")?;
+    ensure!(
+        remote.join("move-source.txt").exists() && !destination.join("move-source.txt").exists(),
+        "Remote bookmark navigation executed the move early"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\r")?;
+    session.wait_remote_complete(start)?;
+    eprintln!(
+        "Reading remote bookmark move result {}",
+        destination.join("move-source.txt").display()
+    );
+    ensure!(
+        fs::read(destination.join("move-source.txt"))? == b"remote move payload",
+        "Remote F9 used a local or incorrect bookmark"
+    );
+    ensure!(
+        !remote.join("move-source.txt").exists(),
+        "Remote bookmark move kept its old path"
+    );
+    wait_for_listing_ready(&mut session)?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\t'")?;
+    session.wait_for(start, b"Jump to bookmark")?;
+    ensure!(
+        session
+            .screen
+            .screen()
+            .contents()
+            .contains(&format!("a  {}", local.display())),
+        "Remote saving overwrote local a bookmark"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(start, b"[NORMAL]")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"s")?;
+    session.wait_for(start, b"SFTP disconnected")?;
+    // The target spelling changes, while OpenSSH resolves the same user/host.
+    let user = Command::new("id").arg("-un").output()?;
+    ensure!(
+        user.status.success(),
+        "Could not identify the disposable SSH user"
+    );
+    let username = std::str::from_utf8(&user.stdout)?.trim();
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(format!("s{username}@{host} '{}'\r", remote.display()).as_bytes())?;
+    session.wait_for(start, b"remote-keep.txt")?;
+    jump_to_directory_bookmark(&mut session, b'a', b"dest-keep.txt")?;
+    session.finish()?;
+    eprintln!(
+        "Reading SSH bookmark negative controls {} and {}",
+        local.join("local-only.txt").display(),
+        remote.join("remote-keep.txt").display()
+    );
+    ensure!(
+        fs::read(local.join("local-only.txt"))? == b"local negative control",
+        "Bookmarks modified unrelated local data"
+    );
+    ensure!(
+        fs::read(remote.join("remote-keep.txt"))? == b"remote negative control",
+        "Bookmarks modified unrelated remote data"
+    );
+    ensure!(
+        fs::read(destination.join("dest-keep.txt"))? == b"destination negative control",
+        "Bookmark move changed an unrelated destination"
+    );
+    Ok(())
+}
+
 fn selected_menu_label(session: &Session) -> Result<String> {
     for (row, line) in session.screen.screen().contents().lines().enumerate() {
         let Some(label) = line
@@ -5325,6 +5689,8 @@ fn command_menu_exposes_local_actions_and_opens_the_ssh_prompt() -> Result<()> {
         let labels = menu_labels(&mut session)?;
         for action in [
             "Connect SSH/SFTP",
+            "Set directory bookmark",
+            "Jump to directory bookmark",
             "Compress",
             "Extract",
             "Permanently delete",
@@ -5419,6 +5785,8 @@ fn sftp_remote_command_menu_shows_available_actions_and_dispatches_them() -> Res
         "Copy",
         "Rename",
         "Disconnect SSH/SFTP",
+        "Set directory bookmark",
+        "Jump to directory bookmark",
         "Synchronize",
         "Switch pane",
         "Permanently delete",

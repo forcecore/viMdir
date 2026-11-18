@@ -1,4 +1,5 @@
 //! OpenSSH owns authentication; this module owns SFTP protocol and transfer jobs.
+use crate::bookmarks::Scope as BookmarkScope;
 use crate::files::{self, ENTRY_LIMIT, Entry, Listing, Sort};
 use crate::preview::{self, Prepared};
 use anyhow::{Context, Result, ensure};
@@ -28,6 +29,7 @@ use tokio::{
 
 pub struct Remote {
     pub host: String,
+    pub bookmark_scope: BookmarkScope,
     pub home: PathBuf,
     control: PathBuf,
     child: Child,
@@ -180,9 +182,30 @@ impl Remote {
             .await
             .context("SSH connection/authentication timed out")??;
             let home = sftp.fs().canonicalize(".").await?;
-            Ok::<_, anyhow::Error>((child, sftp, home))
+            // OpenSSH resolves aliases and user overrides; never read ~/.ssh directly
+            // or log the configuration output (which can contain credential paths).
+            let config = tokio::time::timeout(
+                Duration::from_secs(30),
+                tokio::process::Command::new("ssh")
+                    .args(["-G", "-T", "-s", "--", host, "sftp"])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::inherit())
+                    .kill_on_drop(true)
+                    .output(),
+            )
+            .await
+            .context("OpenSSH identity resolution timed out")??;
+            ensure!(
+                config.status.success(),
+                "OpenSSH could not resolve the bookmark user/host"
+            );
+            let bookmark_scope = BookmarkScope::from_ssh_config(
+                std::str::from_utf8(&config.stdout)
+                    .context("OpenSSH configuration is not UTF-8")?,
+            )?;
+            Ok::<_, anyhow::Error>((child, sftp, home, bookmark_scope))
         });
-        let (child, sftp, home) = match result {
+        let (child, sftp, home, bookmark_scope) = match result {
             Ok(connected) => connected,
             Err(error) => {
                 files::trace("REMOVE failed SSH control folder", &dir)?;
@@ -194,6 +217,7 @@ impl Remote {
         files::trace(&format!("CONNECTED SFTP {host}"), &home)?;
         Ok(Arc::new(Self {
             host: host.into(),
+            bookmark_scope,
             home,
             control,
             child,

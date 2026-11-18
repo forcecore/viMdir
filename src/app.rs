@@ -1,4 +1,5 @@
 use crate::{
+    bookmarks::{Dialog as BookmarkDialog, Purpose as BookmarkPurpose, Scope as BookmarkScope},
     compress::{Compression, FORMATS, Focus as CompressionFocus, WorkArchive},
     config::Config,
     connections::{self, Prompt as ConnectionPrompt},
@@ -138,6 +139,7 @@ enum MoveAuthorization {
 }
 
 pub enum Modal {
+    Bookmark(BookmarkDialog),
     Connect(ConnectionPrompt),
     CloseRemote {
         confirm: bool,
@@ -548,7 +550,7 @@ impl App {
                 }
             ),
             Action::Move if self.remote.is_some() => {
-                "Move within this server; existing destinations are refused".into()
+                "F9: browser · Move within this server; existing destinations are refused".into()
             }
             Action::Copy | Action::Move => "F9: browser  F10: tree".into(),
             _ => String::new(),
@@ -1198,6 +1200,38 @@ eval "$vimdir_shell_command""#;
         menu::Context::Local
     }
 
+    fn open_bookmarks(&mut self, purpose: BookmarkPurpose) -> Result<()> {
+        let scope = self
+            .remote
+            .as_ref()
+            .map(|remote| remote.bookmark_scope.clone())
+            .unwrap_or(BookmarkScope::Local);
+        let dialog =
+            BookmarkDialog::open(scope, purpose).context("[VIMDIR-13] Load directory bookmarks")?;
+        self.visual = None;
+        self.modal = Some(Modal::Bookmark(dialog));
+        Ok(())
+    }
+
+    fn use_bookmark(&mut self, dialog: &mut BookmarkDialog, letter: char) -> Result<()> {
+        match dialog.purpose {
+            BookmarkPurpose::Save => {
+                dialog.store.save(letter, &self.cwd)?;
+                self.status = format!("Bookmark {letter} saved: {}", self.cwd.display());
+            }
+            BookmarkPurpose::Jump => {
+                let path = dialog.store.marks.get(&letter).cloned().with_context(|| {
+                    format!(
+                        "Bookmark {letter} is not set for {}",
+                        dialog.store.scope_label()
+                    )
+                })?;
+                self.navigate(path)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn menu_commands(&self) -> Vec<MenuCommand> {
         MenuCommand::available(self.menu_context())
     }
@@ -1229,6 +1263,10 @@ eval "$vimdir_shell_command""#;
 
     fn destination_start(&self, text: &str) -> Result<PathBuf> {
         let mut path = files::logical_path(&self.path(text)?)?;
+        if let Some(remote) = &self.remote {
+            remote.check_directory(&path)?;
+            return Ok(path);
+        }
         loop {
             match fs::metadata(&path) {
                 Ok(meta) if meta.is_dir() => return Ok(path),
@@ -1276,9 +1314,14 @@ eval "$vimdir_shell_command""#;
             browser.sort = self.sort;
             browser.reverse = self.reverse;
             browser.columns = self.columns;
+            if let Some(remote) = &self.remote {
+                browser.remote = Some(remote.clone());
+                browser.reader = Reader::remote();
+                browser.columns = 1;
+            }
             browser.refresh()?;
             browser.status =
-                "Enter opens folders · F9 uses current directory · Tab selects buttons".into();
+                "Enter opens folders · ' bookmarks · m saves bookmark · F9 uses directory".into();
             Ok(browser)
         });
         match result {
@@ -1300,6 +1343,7 @@ eval "$vimdir_shell_command""#;
 
     pub fn mode_label(&self) -> &'static str {
         match &self.modal {
+            Some(Modal::Bookmark(_)) => "BOOKMARKS",
             Some(Modal::Connect(_)) => "INPUT",
             Some(Modal::Transfer(_)) => "COPY CONFIRM",
             Some(Modal::Sync(_)) => "RSYNC",
@@ -1490,6 +1534,60 @@ eval "$vimdir_shell_command""#;
         }
         if let Some(modal) = self.modal.take() {
             match modal {
+                Modal::Bookmark(mut dialog) => {
+                    if key.code == K::Esc {
+                        return Ok(());
+                    }
+                    let letters = dialog.letters();
+                    let last = letters.len().saturating_sub(1);
+                    let chosen = match key.code {
+                        K::Char(letter @ 'a'..='z')
+                            if !key.modifiers.intersects(M::ALT | M::CONTROL) =>
+                        {
+                            Some(letter)
+                        }
+                        K::Enter => letters.get(dialog.cursor).copied(),
+                        K::Up => {
+                            dialog.cursor = dialog.cursor.saturating_sub(1);
+                            None
+                        }
+                        K::Down => {
+                            dialog.cursor = (dialog.cursor + 1).min(last);
+                            None
+                        }
+                        K::Home => {
+                            dialog.cursor = 0;
+                            None
+                        }
+                        K::End => {
+                            dialog.cursor = last;
+                            None
+                        }
+                        K::PageUp => {
+                            dialog.cursor = dialog.cursor.saturating_sub(
+                                terminal.size()?.height.saturating_sub(8).max(1) as usize,
+                            );
+                            None
+                        }
+                        K::PageDown => {
+                            dialog.cursor = (dialog.cursor
+                                + terminal.size()?.height.saturating_sub(8).max(1) as usize)
+                                .min(last);
+                            None
+                        }
+                        _ => None,
+                    };
+                    if let Some(letter) = chosen {
+                        match self.use_bookmark(&mut dialog, letter) {
+                            Ok(()) => return Ok(()),
+                            Err(error) => {
+                                dialog.error = format!("[VIMDIR-13] {error:#}");
+                                files::trace(&dialog.error, &self.cwd)?;
+                            }
+                        }
+                    }
+                    self.modal = Some(Modal::Bookmark(dialog));
+                }
                 Modal::Connect(mut prompt) => {
                     match key.code {
                         K::Esc => return Ok(()),
@@ -1916,10 +2014,7 @@ eval "$vimdir_shell_command""#;
                     match key.code {
                         K::Esc => return Ok(()),
                         K::Enter => return self.submit(input, terminal),
-                        K::F(9)
-                            if self.remote.is_none()
-                                && matches!(input.action, Action::Copy | Action::Move) =>
-                        {
+                        K::F(9) if matches!(input.action, Action::Copy | Action::Move) => {
                             return self.open_destination_browser(input);
                         }
                         K::F(10)
@@ -2082,7 +2177,9 @@ eval "$vimdir_shell_command""#;
             K::Char('N') => self.find_match(SearchDirection::Backward),
             K::Char('c') => self.input(Action::Copy),
             K::Char('C') => self.open_compression()?,
-            K::Char('m') => self.input(Action::Move),
+            K::Char('M') => self.input(Action::Move),
+            K::Char('m') => self.open_bookmarks(BookmarkPurpose::Save)?,
+            K::Char('\'') => self.open_bookmarks(BookmarkPurpose::Jump)?,
             K::Char('r') => self.input(Action::Rename),
             K::Char('x') => self.confirm_extract()?,
             K::Char('d') => self.confirm_delete(DeleteAction::Trash)?,
@@ -2276,8 +2373,11 @@ eval "$vimdir_shell_command""#;
 
 impl DirectoryPicker {
     fn key(&mut self, key: KeyEvent, terminal: &mut Screen) -> Result<PickerCommand> {
-        // Search is inline. No other child dialog or file action is allowed here.
-        if matches!(self.browser.modal, Some(Modal::Search { .. })) {
+        // Search and bookmark dialogs navigate this browser without file actions.
+        if matches!(
+            self.browser.modal,
+            Some(Modal::Search { .. } | Modal::Bookmark(_))
+        ) {
             self.browser.key(key, terminal)?;
             return Ok(PickerCommand::Stay);
         }
@@ -2330,7 +2430,7 @@ impl DirectoryPicker {
         let allowed = if key.modifiers.contains(M::CONTROL) && !key.modifiers.contains(M::ALT) {
             matches!(key.code, K::Char('d' | 'u' | 'l' | 'h'))
         } else if key.modifiers.contains(M::ALT) && !key.modifiers.contains(M::CONTROL) {
-            matches!(key.code, K::Char('z' | 'Z' | '1'..='6'))
+            matches!(key.code, K::Char('z' | 'Z' | '1' | '2'))
         } else if !key.modifiers.intersects(M::ALT | M::CONTROL) {
             matches!(
                 key.code,
@@ -2358,6 +2458,8 @@ impl DirectoryPicker {
                             | '~'
                             | '|'
                             | '\\'
+                            | 'm'
+                            | '\''
                     )
             )
         } else {

@@ -1,4 +1,5 @@
 use crate::app::{App, DeleteAction, DirectoryPicker, Modal, PickerFocus, TreePurpose};
+use crate::bookmarks::{Dialog as BookmarkDialog, Purpose as BookmarkPurpose};
 use crate::compress::{Compression, FORMATS, Focus as CompressionFocus};
 use crate::remote::{Direction, SyncDialog, Transfer};
 use ratatui::{
@@ -39,7 +40,9 @@ NORMAL / VISUAL
 FILES AND COMMANDS
   c / Insert / Alt+C  Copy current/marked entries
   C (Shift+C)         Compress current/marked files/folders with Ark
-  m / F6 / Alt+M      Move current/marked entries
+  M / F6 / Alt+M      Move current/marked entries
+  m                   List a-z bookmark slots; choose a letter to save this folder
+  '                   List saved folders; choose a letter to jump
   r / F2 / Alt+R      Rename current entry
   x                   Confirm extraction here with Ark (default No)
   d / Delete / F8     Move current/marked entries to trash
@@ -70,6 +73,15 @@ COMMAND MENU
   SSH/SFTP            Connect, or disconnect/switch pane/rsync when connected
   Availability        Local-only actions are omitted on the remote pane
 
+BOOKMARKS
+  m, then a-z        Save the current folder; the list shows occupied/empty slots
+  ', then a-z        Jump to a saved folder; arrows and Enter also choose a slot
+  Esc                 Close the bookmark list without saving or jumping
+  Storage             Local marks and each SSH (user, host) pair are separate
+                      SSH aliases resolving to the same user/host share marks
+  F9 browser          m and ' also work inside copy/move destination selection
+  Persistence         $XDG_STATE_HOME/vimdir/bookmarks.yaml (~/.local/state fallback)
+
 SEARCH
   Type                Find matching filename; capped directories show results
   Enter               Accept and return to Normal mode
@@ -91,6 +103,7 @@ INPUT
 
 DESTINATION BROWSER (F9 in Copy/Move)
   Uses Normal-mode navigation, / search, n/N, . / Ctrl+H hidden, H/L history
+  m / '               Save/list folder bookmarks in the destination browser
   Enter               Open highlighted folder; files never open
   F9                  Fill destination field with current directory
   Tab / Shift+Tab     Focus Use directory / Cancel / file list
@@ -331,6 +344,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let endpoint_label = app.endpoint_label();
     if let Some(modal) = &mut app.modal {
         match modal {
+            Modal::Bookmark(dialog) => draw_bookmarks(frame, area, dialog, &app.cwd),
             Modal::Connect(prompt) => draw_connection_prompt(frame, prompt),
             Modal::CloseRemote { confirm } => {
                 let popup = centered(area, area.width.saturating_sub(4).min(76), 8);
@@ -1066,6 +1080,85 @@ fn draw_directory_picker(frame: &mut Frame, picker: &mut DirectoryPicker) {
         ),
     ]);
     frame.render_widget(Paragraph::new(buttons).style(base()), sections[3]);
+    if let Some(Modal::Bookmark(dialog)) = &picker.browser.modal {
+        draw_bookmarks(frame, area, dialog, &picker.browser.cwd);
+    }
+}
+
+fn draw_bookmarks(
+    frame: &mut Frame,
+    area: Rect,
+    dialog: &BookmarkDialog,
+    directory: &std::path::Path,
+) {
+    let popup = centered(
+        area,
+        area.width.saturating_sub(4).min(100),
+        area.height.saturating_sub(2),
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .title(format!(" {} ", dialog.title()))
+        .title_bottom(" a-z choose · ↑↓/PgUp/PgDn/Home/End · Enter · Esc cancel ")
+        .style(base());
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let sections = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Min(1),
+        Constraint::Length(2),
+    ])
+    .split(inner);
+    let hint = match dialog.purpose {
+        BookmarkPurpose::Save => format!("Save folder: {}\nChoose a-z; an occupied slot will be replaced.", directory.display().to_string().escape_debug()),
+        BookmarkPurpose::Jump => "Choose a saved folder with its letter or Enter.\nLocal and each SSH user/host have separate bookmarks.".into(),
+    };
+    frame.render_widget(
+        Paragraph::new(hint).style(base().fg(Color::Yellow)),
+        sections[0],
+    );
+    let letters = dialog.letters();
+    let start = dialog
+        .cursor
+        .saturating_sub(sections[1].height.saturating_sub(1) as usize);
+    let lines: Vec<_> = letters
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(sections[1].height as usize)
+        .map(|(index, letter)| {
+            let directory = dialog
+                .store
+                .marks
+                .get(letter)
+                .map(|path| path.display().to_string().escape_debug().to_string())
+                .unwrap_or_else(|| "[empty]".into());
+            Line::styled(
+                format!(" {letter}  {directory}"),
+                if index == dialog.cursor {
+                    bar()
+                } else {
+                    base()
+                },
+            )
+        })
+        .collect();
+    if lines.is_empty() {
+        frame.render_widget(
+            Paragraph::new("No saved bookmarks. Esc, then m to save this folder.").style(base()),
+            sections[1],
+        );
+    } else {
+        frame.render_widget(Paragraph::new(lines), sections[1]);
+    }
+    frame.render_widget(
+        Paragraph::new(dialog.error.as_str())
+            .style(base().fg(Color::Yellow))
+            .wrap(Wrap { trim: false }),
+        sections[2],
+    );
 }
 
 fn draw_compression(frame: &mut Frame, area: Rect, dialog: &Compression) {

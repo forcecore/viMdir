@@ -1,4 +1,5 @@
 mod app;
+mod bookmarks;
 mod compress;
 mod config;
 mod connections;
