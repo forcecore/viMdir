@@ -244,6 +244,10 @@ also select slots. Esc cancels. Press **`'`** to list the saved folders, then a
 letter or Enter to jump. Letters such as `j`, `k`, and `q` are bookmark names in
 these dialogs. **Move is now `M` (Shift+M), F6, or Alt+M.**
 
+In either bookmark list, use **Up/Down** to highlight an entry and press
+**Delete** to remove that bookmark. The list stays open and the deletion persists;
+the bookmarked folder and its contents are untouched. This also works in F9.
+
 Bookmarks persist in `$XDG_STATE_HOME/vimdir/bookmarks.yaml`, with
 `~/.local/state` as the fallback. Local folders have their own set; SSH folders
 have separate sets for each **(username, hostname)** pair resolved by OpenSSH.

@@ -76,6 +76,7 @@ COMMAND MENU
 BOOKMARKS
   m, then a-z        Save the current folder; the list shows occupied/empty slots
   ', then a-z        Jump to a saved folder; arrows and Enter also choose a slot
+  Delete              Remove the highlighted bookmark in either list
   Esc                 Close the bookmark list without saving or jumping
   Storage             Local marks and each SSH (user, host) pair are separate
                       SSH aliases resolving to the same user/host share marks
@@ -1101,7 +1102,7 @@ fn draw_bookmarks(
         .borders(Borders::ALL)
         .border_type(BorderType::Double)
         .title(format!(" {} ", dialog.title()))
-        .title_bottom(" a-z choose · ↑↓/PgUp/PgDn/Home/End · Enter · Esc cancel ")
+        .title_bottom(" a-z choose · ↑↓ select · Del remove · Enter · Esc cancel ")
         .style(base());
     let inner = block.inner(popup);
     frame.render_widget(block, popup);

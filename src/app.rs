@@ -1547,6 +1547,16 @@ eval "$vimdir_shell_command""#;
                             Some(letter)
                         }
                         K::Enter => letters.get(dialog.cursor).copied(),
+                        K::Delete => {
+                            match dialog.remove_selected() {
+                                Ok(letter) => dialog.error = format!("Bookmark {letter} deleted"),
+                                Err(error) => {
+                                    dialog.error = format!("[VIMDIR-13] {error:#}");
+                                    files::trace(&dialog.error, &self.cwd)?;
+                                }
+                            }
+                            None
+                        }
                         K::Up => {
                             dialog.cursor = dialog.cursor.saturating_sub(1);
                             None

@@ -190,6 +190,27 @@ impl Store {
             !directory.as_os_str().as_encoded_bytes().contains(&0),
             "Bookmark directory contains NUL"
         );
+        self.update(|marks| {
+            marks.insert(letter, directory.to_path_buf());
+            Ok(())
+        })
+    }
+
+    pub fn remove(&mut self, letter: char) -> Result<()> {
+        ensure!(
+            letter.is_ascii_lowercase(),
+            "Bookmark letters must be a to z"
+        );
+        self.update(|marks| {
+            ensure!(
+                marks.remove(&letter).is_some(),
+                "Bookmark {letter} is not set"
+            );
+            Ok(())
+        })
+    }
+
+    fn update(&mut self, change: impl FnOnce(&mut Marks) -> Result<()>) -> Result<()> {
         let parent = self
             .path
             .parent()
@@ -212,9 +233,7 @@ impl Store {
         // Only the dependent read, merge, and atomic write are protected.
         lock.lock()?;
         let mut saved = Saved::read(&self.path)?;
-        saved
-            .marks_mut(&self.scope)
-            .insert(letter, directory.to_path_buf());
+        change(saved.marks_mut(&self.scope))?;
         let encoded = serde_saphyr::to_string(&saved)?;
         ensure!(
             encoded.len() as u64 <= MAX_BYTES,
@@ -268,6 +287,17 @@ impl Dialog {
             Purpose::Save => ('a'..='z').collect(),
             Purpose::Jump => self.store.marks.keys().copied().collect(),
         }
+    }
+
+    pub fn remove_selected(&mut self) -> Result<char> {
+        let letter = self
+            .letters()
+            .get(self.cursor)
+            .copied()
+            .context("No saved bookmark is selected")?;
+        self.store.remove(letter)?;
+        self.cursor = self.cursor.min(self.letters().len().saturating_sub(1));
+        Ok(letter)
     }
 
     pub fn title(&self) -> String {
@@ -370,6 +400,28 @@ mod tests {
             assert_eq!(merged.marks.len(), 3);
             assert_eq!(merged.marks[&'b'], root);
             assert_eq!(merged.marks[&'c'], root);
+            stores[0].remove('a')?;
+            assert!(
+                !Store::read(path.clone(), Scope::Local)?
+                    .marks
+                    .contains_key(&'a')
+            );
+            // Remove through a stale snapshot; unrelated newer marks must survive.
+            stores[1].remove('b')?;
+            let reloaded = Store::read(path.clone(), scopes[1].clone())?;
+            assert_eq!(reloaded.marks.len(), 2);
+            assert_eq!(reloaded.marks[&'c'], root);
+            assert_eq!(reloaded.marks[&'a'], root.join("folder-1"));
+            for (index, scope) in scopes.iter().enumerate().skip(2) {
+                assert_eq!(
+                    Store::read(path.clone(), scope.clone())?.marks[&'a'],
+                    root.join(format!("folder-{index}"))
+                );
+            }
+            let before = fs::read(&path)?;
+            assert!(stores[1].remove('z').is_err());
+            assert!(stores[1].remove('A').is_err());
+            assert_eq!(fs::read(&path)?, before);
             assert!(fs::read_dir(&root)?.all(|entry| {
                 !entry
                     .unwrap()

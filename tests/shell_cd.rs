@@ -5582,6 +5582,39 @@ fn sftp_remote_directory_bookmarks_are_scoped_and_work_in_move_destination_brows
         .write_all(format!("s{username}@{host} '{}'\r", remote.display()).as_bytes())?;
     session.wait_for(start, b"remote-keep.txt")?;
     jump_to_directory_bookmark(&mut session, b'a', b"dest-keep.txt")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"m")?;
+    session.wait_for(start, b"Set bookmark")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b[3~")?;
+    session.wait_for(start, b"Bookmark a deleted")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(start, b"[NORMAL]")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"'")?;
+    session.wait_for(start, b"Jump to bookmark")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b[3~")?;
+    session.wait_for(start, b"Bookmark b deleted")?;
+    session.wait_for(start, b"No saved bookmarks")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(start, b"[NORMAL]")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\t'")?;
+    session.wait_for(start, b"Jump to bookmark")?;
+    ensure!(
+        session
+            .screen
+            .screen()
+            .contents()
+            .contains(&format!("a  {}", local.display())),
+        "Deleting SSH bookmarks removed the local a slot"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(start, b"[NORMAL]")?;
     session.finish()?;
     eprintln!(
         "Reading SSH bookmark negative controls {} and {}",
@@ -5601,6 +5634,110 @@ fn sftp_remote_directory_bookmarks_are_scoped_and_work_in_move_destination_brows
         "Bookmark move changed an unrelated destination"
     );
     Ok(())
+}
+
+#[test]
+fn bookmark_delete_uses_highlighted_slot_in_both_lists_and_persists() -> Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "vd-bookmark-delete-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing bookmark deletion fixtures {}", root.display());
+    fs::create_dir_all(root.join("home"))?;
+    fs::write(root.join("keep.txt"), b"folder contents must survive")?;
+    let result = (|| -> Result<()> {
+        let mut session = Session::launch("/bin/bash", &root, &root.join("cwd"))?;
+        for letter in b"abc" {
+            save_directory_bookmark(&mut session, *letter)?;
+        }
+        let start = session.output.len();
+        session.terminal.write_all(b"m")?;
+        session.wait_for(start, b"Set bookmark")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[B\x1b[3~")?;
+        session.wait_for(start, b"Bookmark b deleted")?;
+        ensure!(
+            session.screen.screen().contents().contains("b  [empty]"),
+            "Delete in m did not clear the highlighted b slot"
+        );
+        ensure!(
+            session
+                .screen
+                .screen()
+                .contents()
+                .contains(&format!("a  {}", root.display())),
+            "Delete removed unhighlighted a slot"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"'")?;
+        session.wait_for(start, b"Jump to bookmark")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[B\x1b[3~")?;
+        session.wait_for(start, b"Bookmark c deleted")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[A\x1b[3~")?;
+        session.wait_for(start, b"Bookmark a deleted")?;
+        session.wait_for(start, b"No saved bookmarks")?;
+        let state = root.join("home/.local/state/vimdir/bookmarks.yaml");
+        eprintln!("Reading deleted bookmark state {}", state.display());
+        let empty = fs::read(&state)?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[3~")?;
+        session.wait_for(start, b"No saved bookmark is selected")?;
+        ensure!(
+            fs::read(&state)? == empty,
+            "Delete on an empty list modified state"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.finish()?;
+        let mut session = Session::launch("/bin/bash", &root, &root.join("cwd-again"))?;
+        let start = session.output.len();
+        session.terminal.write_all(b"'")?;
+        session.wait_for(start, b"No saved bookmarks")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        save_directory_bookmark(&mut session, b'a')?;
+        let start = session.output.len();
+        session.terminal.write_all(b"/keep\rc\x1b[20~")?;
+        session.wait_for(start, b"[DESTINATION]")?;
+        wait_for_listing_ready(&mut session)?;
+        let start = session.output.len();
+        session.terminal.write_all(b"'")?;
+        session.wait_for(start, b"Jump to bookmark")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[3~")?;
+        session.wait_for(start, b"Bookmark a deleted")?;
+        session.wait_for(start, b"No saved bookmarks")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[DESTINATION]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"q")?;
+        session.wait_for(start, b"[INPUT]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.finish()?;
+        eprintln!(
+            "Reading bookmark deletion negative control {}",
+            root.join("keep.txt").display()
+        );
+        ensure!(
+            fs::read(root.join("keep.txt"))? == b"folder contents must survive",
+            "Deleting bookmarks changed the referenced folder"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing bookmark deletion fixtures {}", root.display());
+    fs::remove_dir_all(root)?;
+    result
 }
 
 fn selected_menu_label(session: &Session) -> Result<String> {
