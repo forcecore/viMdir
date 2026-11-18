@@ -139,13 +139,13 @@ impl Command {
         match self {
             Self::Copy => (
                 match context {
-                    Context::Local => "Copy",
-                    Context::ConnectedLocal => "Copy to remote (upload)",
-                    Context::Remote => "Copy to local (download)",
+                    Context::Local => "Copy / bookmark destination",
+                    Context::ConnectedLocal => "Copy to remote (upload) / bookmark destination",
+                    Context::Remote => "Copy to local (download) / bookmark destination",
                 },
                 "c / Insert",
             ),
-            Self::Move => ("Move", "M / F6"),
+            Self::Move => ("Move / bookmark destination", "M / F6"),
             Self::SaveBookmark => ("Set directory bookmark / delete", "m"),
             Self::JumpBookmark => ("Jump to directory bookmark / delete", "'"),
             Self::Rename => ("Rename", "r / F2"),

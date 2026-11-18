@@ -4219,7 +4219,7 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     let start = session.output.len();
     session
         .terminal
-        .write_all(b"/download\r \t/upload space\r /folder-upload\r /keep\rc")?;
+        .write_all(b"/download\r \t/upload space\r /folder-upload\r /keep\rc\r")?;
     session.wait_for(start, b"Copy confirmation")?;
     session.wait_for(start, b"Copy 2 entries?")?;
     session.wait_for(start, "Local → Remote".as_bytes())?;
@@ -4251,7 +4251,7 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
         "Cancelled copy wrote a folder"
     );
     let start = session.output.len();
-    session.terminal.write_all(b"cy\r")?;
+    session.terminal.write_all(b"c\ry\r")?;
     session.wait_remote_complete(start)?;
     eprintln!("Reading uploaded payloads in {}", remote.display());
     ensure!(
@@ -4272,7 +4272,7 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     );
     // Existing outputs must fail and preserve both source and destination.
     let start = session.output.len();
-    session.terminal.write_all(b"cy\r")?;
+    session.terminal.write_all(b"c\ry\r")?;
     session.wait_for(start, b"Remote operation failed")?;
     ensure!(
         fs::read(remote.join("upload space 한글.txt"))? == payload && fs::read(&upload)? == payload,
@@ -4282,7 +4282,7 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     session.terminal.write_all(b"\x1b")?;
     session.wait_for(start, b"[NORMAL]")?;
     let start = session.output.len();
-    session.terminal.write_all(b"\t/keep-remote\rc")?;
+    session.terminal.write_all(b"\t/keep-remote\rc\r")?;
     session.wait_for(start, b"Copy 1 entries?")?;
     session.wait_for(start, "Remote → Local".as_bytes())?;
     session.terminal.write_all(b"y\r")?;
@@ -4485,7 +4485,9 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     session.terminal.write_all(b"\x12")?;
     session.wait_for(start, b"cancel-tree")?;
     let start = session.output.len();
-    session.terminal.write_all(b"\x01/cancel-tree\rcy\r\x1b")?;
+    session
+        .terminal
+        .write_all(b"\x01/cancel-tree\rc\ry\r\x1b")?;
     session.wait_active_status(start, "Remote operation cancelled")?;
     ensure!(
         fs::read_dir(&cancel_tree)?.count() == 128
@@ -5312,6 +5314,144 @@ fn wait_for_hidden_edit_cursor(session: &mut Session) -> Result<()> {
         );
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn copy_move_destination_bookmarks_cycle_focus_and_use_the_selected_folder() -> Result<()> {
+    let root = test_temp_dir()?.join(format!(
+        "vd-destination-bookmarks-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing destination bookmark fixtures {}", root.display());
+    let source = root.join("source");
+    let first = root.join("first destination");
+    let last = root.join("last destination");
+    let typed = root.join("typed destination");
+    let state = root.join("state");
+    for directory in [
+        source.join("home"),
+        first.clone(),
+        last.clone(),
+        typed.clone(),
+        state.join("vimdir"),
+    ] {
+        fs::create_dir_all(directory)?;
+    }
+    for name in ["copy.txt", "move.txt", "typed.txt"] {
+        fs::write(source.join(name), name.as_bytes())?;
+    }
+    let result = (|| -> Result<()> {
+        let path = std::env::var_os("PATH").context("PATH missing")?;
+        let environment = [("XDG_STATE_HOME", state.as_os_str())];
+        let mut session =
+            Session::launch_with_env("/bin/bash", &source, &root.join("cwd"), &path, &environment)?;
+        let start = session.output.len();
+        session.terminal.write_all(b"/copy\rc")?;
+        session.wait_for(start, b"Copy to directory")?;
+        session.terminal.write_all(b"\t\x1b[Z")?;
+        wait_for_edit_cursor(&mut session, &format!("{}/", source.display()))?;
+        ensure!(
+            !session.screen.screen().contents().contains("Bookmarks"),
+            "Empty bookmarks added a list"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.finish()?;
+
+        let storage = state.join("vimdir/bookmarks.yaml");
+        eprintln!("Writing destination bookmarks {}", storage.display());
+        fs::write(
+            &storage,
+            format!(
+                "local:\n  a: {:?}\n  z: {:?}\nssh:\n  other-host:\n    other-user:\n      b: {:?}\n",
+                first.to_str().unwrap(),
+                last.to_str().unwrap(),
+                typed.to_str().unwrap()
+            ),
+        )?;
+        let mut session =
+            Session::launch_with_env("/bin/bash", &source, &root.join("cwd"), &path, &environment)?;
+        let start = session.output.len();
+        session.terminal.write_all(b"/copy\rc")?;
+        session.wait_for(start, b"Bookmarks")?;
+        wait_for_edit_cursor(&mut session, &format!("{}/", source.display()))?;
+        ensure!(
+            !session.screen.screen().contents().contains("other-host"),
+            "SSH bookmark scope leaked into local dialog"
+        );
+        session.terminal.write_all(b"\t")?;
+        wait_for_hidden_edit_cursor(&mut session)?;
+        // Typing while a bookmark is focused must not corrupt the saved text.
+        session.terminal.write_all(b"ignored\t\t")?;
+        wait_for_edit_cursor(&mut session, &format!("{}/", source.display()))?;
+        ensure!(
+            first.read_dir()?.next().is_none() && last.read_dir()?.next().is_none(),
+            "Focus cycling performed a copy"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\t\r")?;
+        session.wait_for(start, b"Done")?;
+        eprintln!(
+            "Reading copied destination {}",
+            first.join("copy.txt").display()
+        );
+        ensure!(
+            fs::read(first.join("copy.txt"))? == b"copy.txt" && source.join("copy.txt").exists(),
+            "Copy used wrong destination or removed source"
+        );
+
+        let start = session.output.len();
+        session.terminal.write_all(b"/move\rM")?;
+        session.wait_for(start, b"Move to directory")?;
+        session.terminal.write_all(b"\x1b[Z")?;
+        wait_for_hidden_edit_cursor(&mut session)?;
+        // Reverse Tab selects the last bookmark; arrows follow visual order.
+        session.terminal.write_all(b"\x1b[A\x1b[B")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, b"Done")?;
+        eprintln!(
+            "Reading moved destination {}",
+            last.join("move.txt").display()
+        );
+        ensure!(
+            fs::read(last.join("move.txt"))? == b"move.txt"
+                && !source.join("move.txt").exists()
+                && !first.join("move.txt").exists(),
+            "Move used wrong bookmark"
+        );
+
+        let start = session.output.len();
+        session.terminal.write_all(b"/typed\rc")?;
+        session.wait_for(start, b"Copy to directory")?;
+        session
+            .terminal
+            .write_all(format!("\x15{}/", typed.display()).as_bytes())?;
+        session.terminal.write_all(b"\t\t\t")?;
+        wait_for_edit_cursor(&mut session, &format!("{}/", typed.display()))?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, b"Done")?;
+        eprintln!(
+            "Reading typed destination {}",
+            typed.join("typed.txt").display()
+        );
+        ensure!(
+            fs::read(typed.join("typed.txt"))? == b"typed.txt" && source.join("typed.txt").exists(),
+            "Cycling lost typed destination"
+        );
+        ensure!(
+            !last.join("copy.txt").exists() && !first.join("typed.txt").exists(),
+            "Unselected destinations were modified"
+        );
+        session.finish()?;
+        Ok(())
+    })();
+    eprintln!("Removing destination bookmark fixtures {}", root.display());
+    fs::remove_dir_all(&root)?;
+    result
 }
 
 #[test]
@@ -6225,6 +6365,73 @@ fn sftp_remote_directory_bookmarks_are_scoped_and_work_in_move_destination_brows
     ensure!(
         !remote.join("move-source.txt").exists(),
         "Remote bookmark move kept its old path"
+    );
+    // Upload selects remote a (not local a), even though the remote pane is elsewhere.
+    jump_to_directory_bookmark(&mut session, b'b', b"remote-keep.txt")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\t/local-only\rc")?;
+    session.wait_for(start, b"Copy to remote directory")?;
+    session.wait_for(start, b"Bookmarks")?;
+    wait_for_edit_cursor(&mut session, &format!("{}/", remote.display()))?;
+    ensure!(
+        session
+            .screen
+            .screen()
+            .contents()
+            .contains(&format!("a  {}", destination.display())),
+        "Upload did not show remote destination marks"
+    );
+    session.terminal.write_all(b"\t")?;
+    wait_for_hidden_edit_cursor(&mut session)?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\r")?;
+    session.wait_for(start, b"Copy confirmation")?;
+    ensure!(
+        !destination.join("local-only.txt").exists(),
+        "Bookmark selection skipped transfer confirmation"
+    );
+    session.terminal.write_all(b"y\r")?;
+    session.wait_remote_complete(start)?;
+    eprintln!(
+        "Reading bookmark upload result {}",
+        destination.join("local-only.txt").display()
+    );
+    ensure!(
+        fs::read(destination.join("local-only.txt"))? == b"local negative control"
+            && !remote.join("local-only.txt").exists(),
+        "Upload used source or current-pane bookmarks"
+    );
+    // Download must show local a, while its source pane owns remote a and b.
+    let start = session.output.len();
+    session.terminal.write_all(b"\t/remote-keep\rc")?;
+    session.wait_for(start, b"Copy to local directory")?;
+    session.wait_for(start, b"Bookmarks")?;
+    wait_for_edit_cursor(&mut session, &format!("{}/", local.display()))?;
+    ensure!(
+        session
+            .screen
+            .screen()
+            .contents()
+            .contains(&format!("a  {}", local.display())),
+        "Download did not show local destination marks"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\t\r")?;
+    session.wait_for(start, b"Copy confirmation")?;
+    ensure!(
+        !local.join("remote-keep.txt").exists(),
+        "Download ran before confirmation"
+    );
+    session.terminal.write_all(b"y\r")?;
+    session.wait_remote_complete(start)?;
+    eprintln!(
+        "Reading bookmark download result {}",
+        local.join("remote-keep.txt").display()
+    );
+    ensure!(
+        fs::read(local.join("remote-keep.txt"))? == b"remote negative control"
+            && !destination.join("remote-keep.txt").exists(),
+        "Download used SSH marks instead of local marks"
     );
     wait_for_listing_ready(&mut session)?;
     let start = session.output.len();

@@ -96,17 +96,35 @@ impl App {
         if paths.is_empty() {
             bail!("Mark files/folders or highlight an entry to copy");
         }
-        self.visual = None;
-        self.modal = Some(Modal::Transfer(Transfer {
-            paths,
-            destination: peer.cwd.clone(),
-            direction: if self.remote.is_some() {
-                Direction::Download
+        let destination = peer.cwd.clone();
+        let scope = peer
+            .remote
+            .as_ref()
+            .map(|remote| remote.bookmark_scope.clone())
+            .unwrap_or(BookmarkScope::Local);
+        let bookmarks = crate::bookmarks::Store::load(scope)
+            .context("[VIMDIR-13] Load destination bookmarks")?
+            .marks
+            .into_iter()
+            .collect();
+        let mut input = InputDialog {
+            action: Action::Copy,
+            title: if self.remote.is_some() {
+                "Copy to local directory (download)"
             } else {
-                Direction::Upload
-            },
-            confirm: false,
-        }));
+                "Copy to remote directory (upload)"
+            }
+            .into(),
+            text: String::new(),
+            error: String::new(),
+            hint: "Enter: review transfer confirmation".into(),
+            bookmarks,
+            bookmark_cursor: None,
+        };
+        input.set_directory(&destination)?;
+        self.visual = None;
+        self.pending = paths;
+        self.modal = Some(Modal::Input(input));
         Ok(())
     }
 

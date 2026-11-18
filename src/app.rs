@@ -77,6 +77,8 @@ pub struct InputDialog {
     pub text: String,
     pub error: String,
     pub hint: String,
+    pub bookmarks: Vec<(char, PathBuf)>,
+    pub bookmark_cursor: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -109,6 +111,7 @@ impl InputDialog {
             format!("{text}/")
         };
         self.error.clear();
+        self.bookmark_cursor = None;
         Ok(())
     }
 }
@@ -561,12 +564,31 @@ impl App {
             Action::Copy | Action::Move => "F9: browser  F10: tree".into(),
             _ => String::new(),
         };
+        let mut error = String::new();
+        let bookmarks = if matches!(action, Action::Copy | Action::Move) {
+            let scope = self
+                .remote
+                .as_ref()
+                .map(|remote| remote.bookmark_scope.clone())
+                .unwrap_or(BookmarkScope::Local);
+            match crate::bookmarks::Store::load(scope) {
+                Ok(store) => store.marks.into_iter().collect(),
+                Err(cause) => {
+                    error = format!("[VIMDIR-13] Load directory bookmarks: {cause:#}");
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
         self.modal = Some(Modal::Input(InputDialog {
             action,
             title: title.into(),
             text,
-            error: String::new(),
+            error,
             hint,
+            bookmarks,
+            bookmark_cursor: None,
         }));
     }
 
@@ -626,6 +648,22 @@ impl App {
             Action::Copy | Action::Move | Action::Rename => {
                 if self.pending.is_empty() {
                     bail!("No entries selected");
+                }
+                if matches!(action, Action::Copy)
+                    && let Some(peer) = self.peer.as_ref()
+                {
+                    let destination = peer.path(&text)?;
+                    self.modal = Some(Modal::Transfer(Transfer {
+                        paths: self.pending.clone(),
+                        destination,
+                        direction: if self.remote.is_some() {
+                            Direction::Download
+                        } else {
+                            Direction::Upload
+                        },
+                        confirm: false,
+                    }));
+                    return Ok(());
                 }
                 let destination = self.path(&text)?;
                 if self.remote.is_some() {
@@ -2029,21 +2067,59 @@ eval "$vimdir_shell_command""#;
                     input.error.clear();
                     match key.code {
                         K::Esc => return Ok(()),
-                        K::Enter => return self.submit(input, terminal),
-                        K::F(9) if matches!(input.action, Action::Copy | Action::Move) => {
+                        K::Enter => {
+                            if let Some(index) = input.bookmark_cursor {
+                                let path = input.bookmarks[index].1.clone();
+                                input.set_directory(&path)?;
+                            }
+                            return self.submit(input, terminal);
+                        }
+                        K::Tab | K::BackTab if !input.bookmarks.is_empty() => {
+                            let count = input.bookmarks.len() + 1;
+                            let focus = input.bookmark_cursor.map_or(0, |index| index + 1);
+                            let next = if key.code == K::Tab {
+                                (focus + 1) % count
+                            } else {
+                                (focus + count - 1) % count
+                            };
+                            input.bookmark_cursor = next.checked_sub(1);
+                        }
+                        K::Up if input.bookmark_cursor.is_some() => {
+                            input.bookmark_cursor = input.bookmark_cursor.unwrap().checked_sub(1);
+                        }
+                        K::Down if input.bookmark_cursor.is_some() => {
+                            input.bookmark_cursor = Some(
+                                (input.bookmark_cursor.unwrap() + 1).min(input.bookmarks.len() - 1),
+                            );
+                        }
+                        K::F(9)
+                            if matches!(input.action, Action::Move)
+                                || (self.peer.is_none()
+                                    && matches!(input.action, Action::Copy)) =>
+                        {
                             return self.open_destination_browser(input);
                         }
                         K::F(10)
                             if self.remote.is_none()
+                                && (self.peer.is_none()
+                                    || matches!(input.action, Action::Move))
                                 && matches!(input.action, Action::Copy | Action::Move) =>
                         {
                             return self.open_destination_tree(input);
                         }
-                        K::Backspace => {
+                        K::Backspace if input.bookmark_cursor.is_none() => {
                             input.text.pop();
                         }
-                        K::Char('u') if key.modifiers.contains(M::CONTROL) => input.text.clear(),
-                        K::Char(c) if !key.modifiers.intersects(M::CONTROL | M::ALT) => {
+                        K::Char('u')
+                            if input.bookmark_cursor.is_none()
+                                && key.modifiers.contains(M::CONTROL) =>
+                        {
+                            input.text.clear()
+                        }
+                        K::Char(c)
+                            if input.bookmark_cursor.is_none()
+                                && !key.modifiers.intersects(M::CONTROL | M::ALT) =>
+                        {
                             input.text.push(c)
                         }
                         _ => {}

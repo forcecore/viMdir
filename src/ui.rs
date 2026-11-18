@@ -98,10 +98,14 @@ INPUT
   Enter               Accept input
   Esc                 Cancel input
   Ctrl+U / Backspace  Clear / edit text
+  Copy/Move bookmarks Tab/Shift+Tab cycles text and saved destination folders
+                      Up/Down selects a bookmark; Enter uses focused destination
+                      Uploads show SSH destination marks; downloads local marks
+                      SSH copies then ask for transfer confirmation
   ! shell: $@         Marked paths, or highlighted entry if none marked
   ! shell: $1         First path; no quotes needed (literal vimdir macros)
   ! shell: $#         Number of supplied paths; do not quote $@ or $1 macros
-  F9 in Copy/Move     Smaller navigation-only destination browser
+  F9                 Destination browser for local Copy/Move or remote Move
   F10 local Copy/Move Choose destination with MCD; Enter fills field
                       Esc in MCD returns to the unchanged field
 
@@ -170,7 +174,8 @@ SFTP
   Completion source   Saved targets including paths; Enter still required
   Tab                 Switch Local / Remote focus; each side keeps its marks
   Pane cursors        Bright cyan: focused; muted gray: unfocused (both kept)
-  c                   Confirm copy from focused side to other directory
+  c                   Choose copy destination, then confirm transfer
+  Destination marks   Upload: SSH user/host bookmarks; download: local bookmarks
   r / M / F7          Rename / move within the active side / mkdir
   m / '               Save/jump folder bookmarks for this SSH user/host
   F9 in remote Move   Browse an existing remote destination; bookmarks supported
@@ -732,7 +737,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             }
             Modal::Tree { tree, purpose } => draw_tree(frame, tree, purpose),
             Modal::Input(input) => {
-                let popup = centered(area, area.width.saturating_sub(8).min(100), 7);
+                let bookmark_height = if input.bookmarks.is_empty() {
+                    0
+                } else {
+                    input.bookmarks.len() as u16 + 1
+                };
+                let popup = centered(
+                    area,
+                    area.width.saturating_sub(8).min(100),
+                    (7 + bookmark_height).min(area.height.saturating_sub(2)),
+                );
                 frame.render_widget(Clear, popup);
                 let block = Block::default()
                     .borders(Borders::ALL)
@@ -745,10 +759,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     Constraint::Length(1),
                     Constraint::Length(1),
                     Constraint::Length(1),
-                    Constraint::Min(1),
+                    Constraint::Length(1),
+                    Constraint::Min(0),
                 ])
                 .split(inner);
-                draw_text_input(frame, rows[0], &input.text, input.text.len(), base());
+                if input.bookmark_cursor.is_none() {
+                    draw_text_input(frame, rows[0], &input.text, input.text.len(), base());
+                } else {
+                    frame.render_widget(Paragraph::new(input.text.as_str()).style(base()), rows[0]);
+                }
                 frame.render_widget(
                     Paragraph::new(input.error.as_str()).style(base().fg(Color::Yellow)),
                     rows[1],
@@ -762,6 +781,39 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     Paragraph::new(input.hint.as_str()).style(base().fg(Color::Yellow)),
                     rows[3],
                 );
+                if !input.bookmarks.is_empty() {
+                    let sections = Layout::vertical([Constraint::Length(1), Constraint::Min(0)])
+                        .split(rows[4]);
+                    frame.render_widget(
+                        Paragraph::new(
+                            "Bookmarks · Tab/Shift+Tab: focus · ↑↓: select · Enter: use",
+                        )
+                        .style(base().fg(Color::Yellow)),
+                        sections[0],
+                    );
+                    let start = input
+                        .bookmark_cursor
+                        .unwrap_or(0)
+                        .saturating_sub((sections[1].height as usize).saturating_sub(1));
+                    let lines: Vec<_> = input
+                        .bookmarks
+                        .iter()
+                        .enumerate()
+                        .skip(start)
+                        .take(sections[1].height as usize)
+                        .map(|(index, (letter, path))| {
+                            Line::styled(
+                                format!(" {letter}  {}", path.display().to_string().escape_debug()),
+                                if input.bookmark_cursor == Some(index) {
+                                    bar()
+                                } else {
+                                    base()
+                                },
+                            )
+                        })
+                        .collect();
+                    frame.render_widget(Paragraph::new(lines), sections[1]);
+                }
             }
             Modal::View {
                 title,
