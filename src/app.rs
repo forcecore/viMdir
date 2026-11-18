@@ -4,6 +4,7 @@ use crate::{
     connections::{self, Prompt as ConnectionPrompt},
     files::{self, Entry, Sort},
     listing::{Reader, Request},
+    menu::{self, Binding as MenuBinding, Command as MenuCommand},
     preview::{self, Prepared},
     remote::{
         Direction, Job as RemoteJob, Outcome, Progress, Remote, SyncDialog, SyncRun, Task, Transfer,
@@ -1187,21 +1188,29 @@ eval "$vimdir_shell_command""#;
         Ok(())
     }
 
+    pub fn menu_context(&self) -> menu::Context {
+        if self.remote.is_some() {
+            return menu::Context::Remote;
+        }
+        if self.peer.is_some() {
+            return menu::Context::ConnectedLocal;
+        }
+        menu::Context::Local
+    }
+
+    pub fn menu_commands(&self) -> Vec<MenuCommand> {
+        MenuCommand::available(self.menu_context())
+    }
+
     pub fn menu_action(&mut self, index: usize, terminal: &mut Screen) -> Result<()> {
-        match index {
-            0 if self.peer.is_some() => self.confirm_transfer()?,
-            0 => self.input(Action::Copy),
-            1 => self.input(Action::Move),
-            2 => self.input(Action::Rename),
-            3 => self.input(Action::Mkdir),
-            4 => self.confirm_delete(DeleteAction::Trash)?,
-            5 => self.viewer(terminal)?,
-            6 => self.input(Action::Goto),
-            7 => self.input(Action::Shell),
-            8 => self.help(terminal)?,
-            9 => self.quit_or_close_remote(),
-            10 => self.open_tree()?,
-            _ => unreachable!(),
+        let command = self
+            .menu_commands()
+            .get(index)
+            .copied()
+            .context("Command menu cursor is out of range")?;
+        match command.binding() {
+            MenuBinding::ChangeDirectory => self.input(Action::Goto),
+            MenuBinding::Key(key) => return self.key(key, terminal),
         }
         Ok(())
     }
@@ -1444,7 +1453,7 @@ eval "$vimdir_shell_command""#;
         }
         if self.remote.is_some()
             && self.modal.is_none()
-            && (matches!(key.code, K::F(4) | K::F(12))
+            && (key.code == K::F(4)
                 || (!key.modifiers.intersects(M::ALT | M::CONTROL)
                     && matches!(key.code, K::Char('!' | 'C' | 'x'))))
         {
@@ -1959,12 +1968,16 @@ eval "$vimdir_shell_command""#;
                     });
                 }
                 Modal::Menu { mut cursor } => {
+                    let count = self.menu_commands().len();
+                    let page = terminal.size()?.height.saturating_sub(4).max(1) as usize;
                     match key.code {
                         K::Esc | K::F(12) => return Ok(()),
-                        K::Down | K::Char('j') => cursor = (cursor + 1) % ui::MENU.len(),
-                        K::Up | K::Char('k') => {
-                            cursor = (cursor + ui::MENU.len() - 1) % ui::MENU.len()
-                        }
+                        K::Down | K::Char('j') => cursor = (cursor + 1) % count,
+                        K::Up | K::Char('k') => cursor = (cursor + count - 1) % count,
+                        K::Home | K::Char('g') => cursor = 0,
+                        K::End | K::Char('G') => cursor = count - 1,
+                        K::PageDown => cursor = (cursor + page).min(count - 1),
+                        K::PageUp => cursor = cursor.saturating_sub(page),
                         K::Enter => return self.menu_action(cursor, terminal),
                         _ => {}
                     }

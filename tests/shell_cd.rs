@@ -5236,6 +5236,275 @@ fn wait_connection_text(session: &mut Session, expected: &str) -> Result<()> {
     }
 }
 
+fn selected_menu_label(session: &Session) -> Result<String> {
+    for (row, line) in session.screen.screen().contents().lines().enumerate() {
+        let Some(label) = line
+            .split('║')
+            .nth(1)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let column = line[..line.find(label).unwrap()].chars().count();
+        let cell = session
+            .screen
+            .screen()
+            .cell(row as u16, column as u16)
+            .unwrap();
+        if cell.fgcolor() == vt100::Color::Idx(0)
+            && cell.bgcolor() == vt100::Color::Rgb(0, 170, 170)
+        {
+            return Ok(label.to_owned());
+        }
+    }
+    bail!(
+        "No highlighted menu command: {}",
+        session.screen.screen().contents()
+    )
+}
+
+fn menu_labels(session: &mut Session) -> Result<Vec<String>> {
+    let mut labels = vec![selected_menu_label(session)?];
+    for _ in 0..80 {
+        let previous = labels.last().unwrap().clone();
+        session.terminal.write_all(b"j")?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let next = loop {
+            session.pump()?;
+            let next = selected_menu_label(session)?;
+            if next != previous {
+                break next;
+            }
+            ensure!(Instant::now() < deadline, "Menu cursor did not move");
+            thread::sleep(Duration::from_millis(10));
+        };
+        if next == labels[0] {
+            return Ok(labels);
+        }
+        labels.push(next);
+    }
+    bail!("Menu did not wrap within the command budget")
+}
+
+fn choose_menu_label(session: &mut Session, labels: &[String], prefix: &str) -> Result<()> {
+    let index = labels
+        .iter()
+        .position(|label| label.starts_with(prefix))
+        .with_context(|| format!("Menu is missing {prefix:?}: {labels:?}"))?;
+    session.terminal.write_all("j".repeat(index).as_bytes())?;
+    session.terminal.write_all(b"\r")?;
+    Ok(())
+}
+
+#[test]
+fn command_menu_exposes_local_actions_and_opens_the_ssh_prompt() -> Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "vd-menu-local-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing local menu fixtures {}", root.display());
+    fs::create_dir_all(root.join("home"))?;
+    fs::write(root.join("keep"), b"negative control")?;
+    let result = (|| -> Result<()> {
+        let path = std::env::var_os("PATH").context("PATH missing")?;
+        let mut session = Session::launch_with_env(
+            "/bin/bash",
+            &root,
+            &root.join("cwd"),
+            &path,
+            &[("NO_COLOR", std::ffi::OsStr::new(""))],
+        )?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[24~")?;
+        session.wait_for(start, b"[MENU]")?;
+        let labels = menu_labels(&mut session)?;
+        for action in [
+            "Connect SSH/SFTP",
+            "Compress",
+            "Extract",
+            "Permanently delete",
+            "Refresh",
+            "File information",
+            "Select wildcard",
+            "Sort by size",
+            "Suspend",
+        ] {
+            ensure!(
+                labels.iter().any(|label| label.starts_with(action)),
+                "Menu missing {action}: {labels:?}"
+            );
+        }
+        ensure!(
+            !labels
+                .iter()
+                .any(|label| label.starts_with("Synchronize") || label.starts_with("Disconnect")),
+            "Disconnected menu offered connected actions"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[F")?;
+        session.wait_for(start, b"Suspend")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b[H")?;
+        session.wait_for(start, b"Copy")?;
+        let start = session.output.len();
+        choose_menu_label(&mut session, &labels, "Connect SSH/SFTP")?;
+        session.wait_for(start, b"SFTP: SSH alias")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.finish()?;
+        eprintln!(
+            "Reading local menu negative control {}",
+            root.join("keep").display()
+        );
+        ensure!(
+            fs::read(root.join("keep"))? == b"negative control",
+            "Menu changed local files"
+        );
+        ensure!(
+            !root
+                .join("home/.local/state/vimdir/connections.yaml")
+                .exists(),
+            "Cancelled menu connection persisted history"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing local menu fixtures {}", root.display());
+    fs::remove_dir_all(root)?;
+    result
+}
+
+#[test]
+#[ignore = "Run through tests/sftp_e2e.py or tests/sftp_localhost.py"]
+fn sftp_remote_command_menu_shows_available_actions_and_dispatches_them() -> Result<()> {
+    let fixture =
+        PathBuf::from(std::env::var_os("VIMDIR_SFTP_FIXTURE").context("Use an SFTP test runner")?);
+    let host = std::env::var("VIMDIR_SFTP_TEST_HOST").unwrap_or_else(|_| "vimdir-e2e".into());
+    let local = fixture.join("menu-local");
+    let remote = fixture.join("menu-remote");
+    eprintln!(
+        "Writing menu fixtures {} and {}",
+        local.display(),
+        remote.display()
+    );
+    fs::create_dir_all(local.join("home"))?;
+    fs::create_dir_all(&remote)?;
+    fs::write(remote.join("menu-source.txt"), b"rename payload")?;
+    fs::write(remote.join("keep.txt"), b"remote negative control")?;
+    let path = std::env::join_paths(std::iter::once(fixture.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").context("PATH missing")?),
+    ))?;
+    let mut session = Session::launch_with_env(
+        "/bin/bash",
+        &local,
+        &local.join("cwd"),
+        &path,
+        &[("NO_COLOR", std::ffi::OsStr::new(""))],
+    )?;
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(format!("s{host} '{}'\r", remote.display()).as_bytes())?;
+    session.wait_for(start, b"menu-source.txt")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b[24~")?;
+    session.wait_for(start, b"[MENU]")?;
+    let labels = menu_labels(&mut session)?;
+    for action in [
+        "Copy",
+        "Rename",
+        "Disconnect SSH/SFTP",
+        "Synchronize",
+        "Switch pane",
+        "Permanently delete",
+        "Refresh",
+    ] {
+        ensure!(
+            labels.iter().any(|label| label.starts_with(action)),
+            "Remote menu missing {action}: {labels:?}"
+        );
+    }
+    for unavailable in [
+        "Move to trash",
+        "Shell command",
+        "MCD",
+        "Compress",
+        "Extract",
+        "Edit",
+        "Columns",
+        "Connect SSH/SFTP",
+    ] {
+        ensure!(
+            !labels.iter().any(|label| label.starts_with(unavailable)),
+            "Unavailable remote action {unavailable}: {labels:?}"
+        );
+    }
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(start, b"[NORMAL]")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"/menu-source\r")?;
+    session.wait_for(start, b"[NORMAL]")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b[24~")?;
+    session.wait_for(start, b"[MENU]")?;
+    let start = session.output.len();
+    choose_menu_label(&mut session, &labels, "Rename")?;
+    session.wait_for(start, b"Rename to")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x15menu-renamed.txt\r")?;
+    session.wait_remote_complete(start)?;
+    eprintln!(
+        "Reading menu rename result {}",
+        remote.join("menu-renamed.txt").display()
+    );
+    ensure!(
+        fs::read(remote.join("menu-renamed.txt"))? == b"rename payload",
+        "Menu rename did not affect the remote file"
+    );
+    ensure!(
+        !remote.join("menu-source.txt").exists(),
+        "Menu rename kept the old path"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b[24~")?;
+    session.wait_for(start, b"[MENU]")?;
+    let start = session.output.len();
+    choose_menu_label(&mut session, &labels, "Switch pane")?;
+    session.wait_for(start, b"[NORMAL]")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b[24~")?;
+    session.wait_for(start, b"[MENU]")?;
+    let local_labels = menu_labels(&mut session)?;
+    ensure!(
+        local_labels
+            .iter()
+            .any(|label| label.starts_with("Shell command")),
+        "Local connected menu lost local actions"
+    );
+    ensure!(
+        !local_labels
+            .iter()
+            .any(|label| label.starts_with("Columns")),
+        "Connected menu offered disabled column changes"
+    );
+    let start = session.output.len();
+    choose_menu_label(&mut session, &local_labels, "Disconnect SSH/SFTP")?;
+    session.wait_for(start, b"SFTP disconnected")?;
+    session.finish()?;
+    eprintln!(
+        "Reading remote menu negative control {}",
+        remote.join("keep.txt").display()
+    );
+    ensure!(
+        fs::read(remote.join("keep.txt"))? == b"remote negative control",
+        "Menu modified unselected remote file"
+    );
+    Ok(())
+}
+
 #[test]
 fn connection_completion_arrows_follow_the_visible_order() -> Result<()> {
     let fixture = std::env::temp_dir().join(format!(

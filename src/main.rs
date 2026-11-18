@@ -4,6 +4,7 @@ mod config;
 mod connections;
 mod files;
 mod listing;
+mod menu;
 mod preview;
 mod remote;
 mod tree;

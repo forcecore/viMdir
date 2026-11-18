@@ -15,20 +15,6 @@ const WHITE: Color = Color::Rgb(220, 220, 220);
 const REMOTE_BACKGROUND: Color = Color::Rgb(48, 24, 64);
 const REMOTE_ACCENT: Color = Color::Rgb(255, 200, 110);
 
-pub const MENU: &[&str] = &[
-    "Copy                     c",
-    "Move                     m",
-    "Rename                r/F2",
-    "Make directory          F7",
-    "Move to trash           F8",
-    "View                    F3",
-    "Change directory       :cd",
-    "Shell command            !",
-    "Help                    F1",
-    "Exit to shell            q",
-    "MCD directory tree     F10",
-];
-
 pub const HELP: &str = "vimdir · Modal Rust edition
 
 NORMAL / VISUAL
@@ -332,6 +318,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .or_else(|| app.peer.as_ref().and_then(|peer| peer.remote.as_ref()))
         .map(|remote| remote.host.clone())
         .unwrap_or_default();
+    let menu_context = app.menu_context();
+    let endpoint_label = app.endpoint_label();
     if let Some(modal) = &mut app.modal {
         match modal {
             Modal::Connect(prompt) => draw_connection_prompt(frame, prompt),
@@ -734,21 +722,36 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 );
             }
             Modal::Menu { cursor } => {
-                let popup = centered(area, 34.min(area.width), 13.min(area.height));
+                let commands = crate::menu::Command::available(menu_context);
+                let popup = centered(
+                    area,
+                    64.min(area.width),
+                    (commands.len() as u16 + 2).min(area.height.saturating_sub(2)),
+                );
                 frame.render_widget(Clear, popup);
                 let block = Block::default()
                     .borders(Borders::ALL)
                     .border_type(BorderType::Double)
-                    .title(" Commands ")
+                    .title(format!(
+                        " Commands · {} · {}/{} ",
+                        endpoint_label,
+                        *cursor + 1,
+                        commands.len()
+                    ))
+                    .title_bottom(" ↑↓/jk · PgUp/PgDn · Home/End · Enter · Esc ")
                     .style(base());
                 let inner = block.inner(popup);
                 frame.render_widget(block, popup);
-                let lines: Vec<_> = MENU
+                let start = cursor.saturating_sub(inner.height.saturating_sub(1) as usize);
+                let lines: Vec<_> = commands
                     .iter()
                     .enumerate()
-                    .map(|(i, name)| {
+                    .skip(start)
+                    .take(inner.height as usize)
+                    .map(|(i, command)| {
+                        let (name, keys) = command.label(menu_context);
                         Line::styled(
-                            format!(" {name}"),
+                            format!(" {name:<35} {keys}"),
                             if i == *cursor { bar() } else { base() },
                         )
                     })
