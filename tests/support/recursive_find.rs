@@ -31,7 +31,8 @@ fn recursive_find_zero_hits_warns_with_one_ok_button_and_can_be_dismissed() -> R
             );
             let start = session.output.len();
             session.terminal.write_all(dismiss)?;
-            session.wait_for(start, b"[FIND]")?;
+            session.wait_for(start, b"[NORMAL]")?;
+            wait_for_fresh_listing_ready(&mut session, start)?;
             ensure!(
                 !session
                     .screen
@@ -41,6 +42,11 @@ fn recursive_find_zero_hits_warns_with_one_ok_button_and_can_be_dismissed() -> R
                 "OK did not dismiss the warning"
             );
         }
+        ensure!(
+            session.screen.screen().contents().contains("keep.txt")
+                && !session.screen.screen().contents().contains("Relative path"),
+            "Acknowledging no hits left an empty find view"
+        );
         find(&mut session, "keep.txt")?;
         ensure!(
             !session
@@ -55,11 +61,13 @@ fn recursive_find_zero_hits_warns_with_one_ok_button_and_can_be_dismissed() -> R
         session.wait_for(start, b"No hits found.")?;
         let start = session.output.len();
         session.terminal.write_all(b"\r")?;
-        session.wait_for(start, b"[FIND]")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        wait_for_fresh_listing_ready(&mut session, start)?;
         // Further polling must not reopen the acknowledged warning.
         let start = session.output.len();
         session.terminal.write_all(b"j")?;
-        session.wait_for(start, b"[FIND]")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        wait_for_fresh_listing_ready(&mut session, start)?;
         ensure!(
             !session
                 .screen
@@ -95,13 +103,17 @@ fn remote_complete(session: &mut Session, start: usize) -> Result<()> {
             acknowledged = true;
         }
         if session.output.len() > start
-            && text.contains("[FIND]")
-            && text.contains("Find complete")
-            && text
-                .lines()
-                .rev()
-                .nth(1)
-                .is_some_and(|line| line.contains("Remote operation complete"))
+            && ((acknowledged
+                && text.contains("[NORMAL]")
+                && !text.contains("reading directory")
+                && !text.contains("reading dir "))
+                || (text.contains("[FIND]")
+                    && text.contains("Find complete")
+                    && text
+                        .lines()
+                        .rev()
+                        .nth(1)
+                        .is_some_and(|line| line.contains("Remote operation complete"))))
         {
             return Ok(());
         }
@@ -132,9 +144,13 @@ fn wait_for_find_ready(session: &mut Session, pattern: &str, start: usize) -> Re
             acknowledged = true;
         }
         if session.output.len() > start
-            && text.contains(&format!("Find {pattern} under"))
-            && text.contains("Find complete")
-            && text.contains("[FIND]")
+            && ((acknowledged
+                && text.contains("[NORMAL]")
+                && !text.contains("reading directory")
+                && !text.contains("reading dir "))
+                || (text.contains(&format!("Find {pattern} under"))
+                    && text.contains("Find complete")
+                    && text.contains("[FIND]")))
         {
             return Ok(());
         }

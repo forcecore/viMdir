@@ -1724,9 +1724,11 @@ eval "$vimdir_shell_command""#;
         if let Some(modal) = self.modal.take() {
             match modal {
                 Modal::FindNoHits => {
-                    if !matches!(key.code, K::Enter | K::Esc | K::Char(' ')) {
-                        self.modal = Some(Modal::FindNoHits);
+                    if matches!(key.code, K::Enter | K::Esc | K::Char(' ')) {
+                        self.restore_find();
+                        return self.refresh();
                     }
+                    self.modal = Some(Modal::FindNoHits);
                 }
                 Modal::Bookmark(mut dialog) => {
                     if key.code == K::Esc {

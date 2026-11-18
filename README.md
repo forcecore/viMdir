@@ -315,8 +315,9 @@ symlinks; broken links can still match. The hidden-files setting applies to
 files and entire directory branches. `.gitignore` rules are not applied.
 
 A completed search with no matches shows **No hits found.** and a single focused
-**OK** button. Enter, Space, or Esc dismisses the warning and returns to the
-completed results view. Canceled or incomplete scans retain their partial-result
+**OK** button. Enter, Space, or Esc closes the warning and find results, returning
+to the previous directory view with its cursor, marks, and columns restored.
+Canceled or incomplete scans retain their partial-result
 status instead of claiming there are no matches.
 
 Once scanning stops, ordinary marking and pane-supported file actions work on

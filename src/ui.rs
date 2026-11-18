@@ -110,7 +110,7 @@ RECURSIVE FIND (local / SSH)
   Hidden / links      Respect hidden setting; never descend into symlink folders
   Completeness        LIMIT 5000 / stopped / errors mean partial results
   No hits             Completed empty searches show a warning with one OK button
-                      Enter, Space, or Esc dismisses it
+                      Enter, Space, or Esc closes find and restores the directory
   F12 Find errors     Show failed paths; details also appear in the operation log
   Bounds              512 levels, 4096-byte paths; no gitignore filtering
   F9 chooser          Recursive find is not available inside destination browsing
