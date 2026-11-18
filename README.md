@@ -172,6 +172,13 @@ The header shows **NORMAL**, **VISUAL**, **SEARCH**, **COMMAND**, **SHELL**, or 
 active dialog. Letters are actions in Normal mode; use `/` to search filenames.
 Typing in a dialog, command, shell input, or Search mode enters text normally.
 
+Editable fields show a terminal cursor at the insertion point: mkdir, rename,
+change directory, copy/move destinations, commands, wildcard input, SSH targets,
+archive names, and searches in the main browser, F9 chooser, and MCD tree.
+Long input scrolls to keep the cursor visible, including wide Unicode text.
+The cursor is hidden on buttons, selectors, confirmations, and read-only dialogs;
+in the archive dialog it appears only when the name field is focused.
+
 | Key | Normal-mode action |
 | --- | --- |
 | `hjkl` / arrows | Move entries; `h/l` move between file columns |
