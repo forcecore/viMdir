@@ -297,6 +297,7 @@ F10/MCD remains local-only.
 :cd PATH       change directory; bare :cd goes home
 :mkdir NAME    create one directory
 :fd GLOB       recursively find files/folders under the current directory
+:ssh DEST [DIR] connect to an SSH alias or user@host, optionally in a remote folder
 :q             close remote with confirmation, or quit to shell when local only
 ```
 
@@ -305,6 +306,11 @@ single or double quotes, so `:cd "a directory"` and `:cd a directory` both work.
 These are literal paths, with `~/` expansion; colon commands do not evaluate
 shell code, expand variables, or implement shell flags. Unknown commands and
 extra arguments to `:q` are errors. Use `!` for actual shell commands.
+
+`:ssh myhost` connects immediately, using the same SFTP connection and recent-target
+history as `s`. For a remote folder, use `:ssh user@host '/path with spaces'`.
+Bare `:ssh` opens the connection prompt. Failed connections leave the target
+editable in that prompt. Disconnect with `s` before connecting to another target.
 
 ### Recursive find
 

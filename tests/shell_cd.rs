@@ -7246,6 +7246,63 @@ fn connection_prompt_recalls_completes_edits_and_preserves_failed_input() -> Res
 }
 
 #[test]
+fn colon_ssh_opens_the_prompt_and_keeps_invalid_targets_editable_without_saving() -> Result<()> {
+    let root = test_temp_dir()?.join(format!("vd-colon-ssh-{}", std::process::id()));
+    eprintln!("Writing colon SSH fixtures {}", root.display());
+    fs::create_dir_all(root.join("home"))?;
+    fs::write(root.join("keep.txt"), b"SSH command negative control")?;
+    let state = root.join("state");
+    let history = state.join("vimdir/connections.yaml");
+    let result = (|| -> Result<()> {
+        let path = std::env::var_os("PATH").context("PATH missing")?;
+        let mut session = Session::launch_with_env(
+            "/bin/bash",
+            &root,
+            &root.join("cwd"),
+            &path,
+            &[("XDG_STATE_HOME", state.as_os_str())],
+        )?;
+        let start = session.output.len();
+        session.terminal.write_all(b":ssh\r")?;
+        session.wait_for(start, b"SFTP: SSH alias")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        let start = session.output.len();
+        session.terminal.write_all(b":ssh --invalid\r")?;
+        session.wait_for(start, b"Connection failed:")?;
+        session.wait_for(start, b"Enter an SSH host alias or user@host")?;
+        ensure!(
+            !history.exists(),
+            "Invalid target entered connection history"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x15'broken\r")?;
+        session.wait_for(start, b"Unclosed quote")?;
+        ensure!(
+            !history.exists(),
+            "Malformed target entered connection history"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.finish()?;
+        eprintln!(
+            "Reading SSH command negative control {}",
+            root.join("keep.txt").display()
+        );
+        ensure!(
+            fs::read(root.join("keep.txt"))? == b"SSH command negative control",
+            "Invalid SSH command changed files"
+        );
+        Ok(())
+    })();
+    eprintln!("Removing colon SSH fixtures {}", root.display());
+    fs::remove_dir_all(root)?;
+    result
+}
+
+#[test]
 #[ignore = "Run through tests/sftp_e2e.py or tests/sftp_localhost.py"]
 fn sftp_remote_connection_history_reconnects_and_rejects_bad_directories() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -7274,16 +7331,19 @@ fn sftp_remote_connection_history_reconnects_and_rejects_bad_directories() -> Re
     let start = session.output.len();
     session
         .terminal
-        .write_all(format!("s{host} '{}/does-not-exist'\r", remote.display()).as_bytes())?;
+        .write_all(format!(":ssh {host} '{}/does-not-exist'\r", remote.display()).as_bytes())?;
     session.wait_for(start, b"Cannot open remote directory")?;
     ensure!(
         !history.exists(),
         "Failed initial directory entered history"
     );
     let start = session.output.len();
+    session.terminal.write_all(b"\x1b")?;
+    session.wait_for(start, b"[NORMAL]")?;
+    let start = session.output.len();
     session
         .terminal
-        .write_all(format!("\x15{target}\r").as_bytes())?;
+        .write_all(format!(":ssh {target}\r").as_bytes())?;
     session.wait_for(start, b"remote-marker.txt")?;
     eprintln!(
         "Reading persisted successful connection {}",
@@ -7304,6 +7364,22 @@ fn sftp_remote_connection_history_reconnects_and_rejects_bad_directories() -> Re
         fs::metadata(&history)?.permissions().mode() & 0o777 == 0o600,
         "History is not private"
     );
+    // Both pane contexts must preserve the existing connection on :ssh.
+    for switch in [b"".as_slice(), b"\t"] {
+        let start = session.output.len();
+        session.terminal.write_all(switch)?;
+        session
+            .terminal
+            .write_all(format!(":ssh {target}\r").as_bytes())?;
+        session.wait_for(start, b"Already connected")?;
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"remote-marker.txt")?;
+        ensure!(
+            fs::read_to_string(&history)? == saved,
+            "Rejected connection altered history"
+        );
+    }
     session.finish()?;
     // Complete/reconnect from a fresh process without retyping the remote path.
     let mut session = Session::launch_with_env(
@@ -7316,7 +7392,7 @@ fn sftp_remote_connection_history_reconnects_and_rejects_bad_directories() -> Re
     let start = session.output.len();
     session
         .terminal
-        .write_all(format!("s{host}\t\r").as_bytes())?;
+        .write_all(format!(":ssh\r{host}\t\r").as_bytes())?;
     session.wait_for(start, b"remote-marker.txt")?;
     ensure!(
         fs::read_to_string(&history)? == saved,

@@ -2,6 +2,35 @@
 use super::*;
 
 impl App {
+    pub(super) fn submit_connection(
+        &mut self,
+        terminal: &mut Screen,
+        mut prompt: ConnectionPrompt,
+    ) -> Result<()> {
+        if let Err(error) = self.connect_remote(terminal, &prompt.text) {
+            let causes = error
+                .chain()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            prompt.error = format!("Connection failed:\n{causes}");
+            files::trace(
+                &format!("[VIMDIR-9] Connection prompt: {error:#}"),
+                &self.cwd,
+            )?;
+            self.modal = Some(Modal::Connect(prompt));
+            return Ok(());
+        }
+        if let Err(error) = prompt.remember() {
+            files::trace(
+                &format!("[VIMDIR-12] Save connection history: {error:#}"),
+                prompt.history_path(),
+            )?;
+            self.view("Connected; history not saved".into(), format!("[VIMDIR-12] {error:#}\n\nConnection is open. Check permissions for {}.\n\nEsc to return", prompt.history_path().display()));
+        }
+        Ok(())
+    }
+
     pub(super) fn quit_or_close_remote(&mut self) {
         if self.peer.is_some() {
             self.modal = Some(Modal::CloseRemote { confirm: false });

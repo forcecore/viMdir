@@ -61,7 +61,7 @@ FILES AND COMMANDS
   F10                 MCD tree
   F12                 Command menu for the active local or remote pane
   !                   Run shell command; final cwd returns to vimdir
-  :                   vimdir commands: cd [PATH], mkdir NAME, fd GLOB, q
+  :                   vimdir commands: cd [PATH], mkdir NAME, fd GLOB, ssh DEST, q
   q / :q              Close remote if connected; otherwise exit to shell*
   Ctrl+Q / Alt+X      Exit vimdir to the local directory*
   Ctrl+Z              Suspend; use shell fg to resume
@@ -198,6 +198,8 @@ work; inspect the error and operation log. Cross-filesystem moves ask
 before copying and removing sources; Y then Enter approves, Esc cancels.
 Archive viewing uses your configured viewer; extraction uses Ark.
 SFTP
+  :ssh DEST [DIR]     Connect directly; quote remote folders containing spaces
+  :ssh                Open the connection prompt; failures remain editable there
   s                   Connect: SSH alias [remote directory]; s disconnects
   Connection prompt   Up/Down recall history; Tab/Shift+Tab complete a prefix
                       During completion, Down/Up cycle the same matches

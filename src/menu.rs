@@ -176,7 +176,11 @@ impl Command {
                 } else {
                     "Disconnect SSH/SFTP"
                 },
-                "s",
+                if context == Context::Local {
+                    "s / :ssh DEST"
+                } else {
+                    "s"
+                },
             ),
             Self::Sync => ("Synchronize directories (rsync)", "R"),
             Self::SwitchPane => ("Switch pane", "Tab"),

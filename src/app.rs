@@ -690,9 +690,9 @@ impl App {
             Action::Shell => return self.shell_command(terminal, &text),
             Action::Command => {
                 if text.split_whitespace().next() != Some("fd") {
-                    return self.command(&text);
+                    return self.command(&text, terminal);
                 }
-                if let Err(error) = self.command(&text) {
+                if let Err(error) = self.command(&text, terminal) {
                     let mut input = input;
                     input.error = format!("{error:#}");
                     self.modal = Some(Modal::Input(input));
@@ -1535,11 +1535,29 @@ eval "$vimdir_shell_command""#;
         }
     }
 
-    fn command(&mut self, text: &str) -> Result<()> {
+    fn command(&mut self, text: &str, terminal: &mut Screen) -> Result<()> {
         let text = text.trim_start();
         let end = text.find(char::is_whitespace).unwrap_or(text.len());
         let name = &text[..end];
         let argument = text[end..].trim();
+        if self.find_scanning() && name != "fd" && name != "q" {
+            bail!("Find is scanning; press Esc to stop before file actions");
+        }
+        if name == "ssh" {
+            if self.peer.is_some() {
+                bail!("Already connected; press s to disconnect before :ssh");
+            }
+            let mut prompt = ConnectionPrompt::load()?;
+            self.visual = None;
+            if argument.is_empty() {
+                self.modal = Some(Modal::Connect(prompt));
+                return Ok(());
+            }
+            // SSH uses the prompt's word parser, preserving quoted remote paths.
+            prompt.text = argument.into();
+            prompt.cursor = prompt.text.len();
+            return self.submit_connection(terminal, prompt);
+        }
         // Colon arguments are literal paths, optionally enclosed in matching quotes.
         // They are never evaluated as shell code.
         let argument = if let Some(quote @ ('\'' | '"')) = argument.chars().next() {
@@ -1550,9 +1568,6 @@ eval "$vimdir_shell_command""#;
         } else {
             argument
         };
-        if self.find_scanning() && name != "fd" && name != "q" {
-            bail!("Find is scanning; press Esc to stop before file actions");
-        }
         match name {
             "fd" => self.start_find(crate::find::Pattern::parse(argument)?),
             "cd" => {
@@ -1578,7 +1593,7 @@ eval "$vimdir_shell_command""#;
                 Ok(())
             }
             "q" => bail!(":q does not accept arguments"),
-            _ => bail!("Unknown vimdir command :{name}; supported commands: cd, mkdir, q"),
+            _ => bail!("Unknown vimdir command :{name}; supported commands: cd, mkdir, fd, ssh, q"),
         }
     }
 
@@ -1797,30 +1812,7 @@ eval "$vimdir_shell_command""#;
                 Modal::Connect(mut prompt) => {
                     match key.code {
                         K::Esc => return Ok(()),
-                        K::Enter => {
-                            if let Err(error) = self.connect_remote(terminal, &prompt.text) {
-                                let causes = error
-                                    .chain()
-                                    .map(ToString::to_string)
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                prompt.error = format!("Connection failed:\n{causes}");
-                                files::trace(
-                                    &format!("[VIMDIR-9] Connection prompt: {error:#}"),
-                                    &self.cwd,
-                                )?;
-                                self.modal = Some(Modal::Connect(prompt));
-                                return Ok(());
-                            }
-                            if let Err(error) = prompt.remember() {
-                                files::trace(
-                                    &format!("[VIMDIR-12] Save connection history: {error:#}"),
-                                    prompt.history_path(),
-                                )?;
-                                self.view("Connected; history not saved".into(), format!("[VIMDIR-12] {error:#}\n\nConnection is open. Check permissions for {}.\n\nEsc to return", prompt.history_path().display()));
-                            }
-                            return Ok(());
-                        }
+                        K::Enter => return self.submit_connection(terminal, prompt),
                         _ => prompt.edit(key),
                     }
                     self.modal = Some(Modal::Connect(prompt));
