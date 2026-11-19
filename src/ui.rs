@@ -156,7 +156,8 @@ MCD
   Esc                 Cancel tree or its search mode
   F2 / F5             Reload selected branch
   Home/End, gg/G      First / last directory
-  Dot-directories included; symlinks excluded to prevent cycles
+  Hidden directories  Follow browser setting; current path remains reachable
+  Directory symlinks  Excluded to prevent cycles
 
 COMPRESSION (C)
   Formats             .tar.zst, .zip, .tar.gz, .7z; format starts focused
@@ -1071,7 +1072,10 @@ fn draw_tree(frame: &mut Frame, tree: &crate::tree::Tree, purpose: &TreePurpose)
             }
         )
     } else {
-        "/ search · hjkl move · F2/F5 reload · Dot-directories included".into()
+        format!(
+            "/ search · hjkl move · F2/F5 reload · Hidden:{}",
+            if tree.hidden { "on" } else { "off" }
+        )
     };
     if tree.searching() {
         let query = format!("SEARCH /{}", tree.search);

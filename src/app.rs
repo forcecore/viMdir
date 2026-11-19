@@ -1412,7 +1412,7 @@ eval "$vimdir_shell_command""#;
         }
         self.visual = None;
         self.modal = Some(Modal::Tree {
-            tree: Tree::open(&self.cwd)?,
+            tree: Tree::open(&self.cwd, self.hidden)?,
             purpose: TreePurpose::Navigate,
         });
         Ok(())
@@ -1447,7 +1447,7 @@ eval "$vimdir_shell_command""#;
     fn open_destination_tree(&mut self, mut input: InputDialog) -> Result<()> {
         let result = self
             .destination_start(&input.text)
-            .and_then(|path| Tree::open(&path));
+            .and_then(|path| Tree::open(&path, self.hidden));
         match result {
             Ok(tree) => {
                 self.modal = Some(Modal::Tree {

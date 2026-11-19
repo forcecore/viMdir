@@ -30,6 +30,8 @@ pub struct Tree {
     pub cursor: usize,
     pub search: String,
     pub message: String,
+    pub hidden: bool,
+    location: PathBuf,
     search_origin: Option<(usize, String)>,
     pending_g: bool,
 }
@@ -41,7 +43,7 @@ pub enum Command {
 }
 
 impl Tree {
-    pub fn open(cwd: &Path) -> Result<Self> {
+    pub fn open(cwd: &Path, hidden: bool) -> Result<Self> {
         // MCD intentionally excludes symlinks; locate the physical branch when
         // the file browser was entered through a logical symlink path.
         files::trace("READ MCD location", cwd)?;
@@ -55,6 +57,8 @@ impl Tree {
             cursor: 0,
             search: String::new(),
             message: String::new(),
+            hidden,
+            location: cwd.clone(),
             search_origin: None,
             pending_g: false,
         };
@@ -92,6 +96,14 @@ impl Tree {
             .with_context(|| format!("Read MCD branch {}", node.path.display()))?
         {
             let entry = entry?;
+            let path = entry.path();
+            // Retain hidden ancestors needed to show the current location.
+            if !self.hidden
+                && entry.file_name().as_encoded_bytes().starts_with(b".")
+                && !self.location.starts_with(&path)
+            {
+                continue;
+            }
             // Do not traverse symlinks: a link to an ancestor would create a cycle.
             if !entry.file_type()?.is_dir() {
                 continue;
@@ -102,7 +114,7 @@ impl Tree {
                 );
             }
             children.push(Node {
-                path: entry.path(),
+                path,
                 depth: node.depth + 1,
                 expanded: false,
             });

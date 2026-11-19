@@ -169,7 +169,7 @@ impl Command {
                 },
                 "q",
             ),
-            Self::Tree => ("MCD directory tree", "F10"),
+            Self::Tree => ("MCD tree (browser hidden setting)", "F10"),
             Self::Connection => (
                 if context == Context::Local {
                     "Connect SSH/SFTP"

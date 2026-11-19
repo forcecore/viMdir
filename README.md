@@ -401,7 +401,9 @@ becomes your shell directory when you exit through the shell function.
   In tree Normal mode, `n`/`N` find next/previous; Space or Ctrl+L finds next.
 - F2 or F5 rereads the selected branch (discarding its expanded descendants).
 
-Branches load on demand, with dot-directories included. Directory symlinks are
+Branches load on demand and follow the browser's hidden-files setting, including
+the destination tree. Reopen MCD after changing that setting. Hidden ancestors
+of the starting directory remain visible so its path stays reachable. Directory symlinks are
 excluded to prevent loops. When opened from a symlink path, MCD shows the physical
 branch; cancelling it preserves the browser's logical path. The tree is rebuilt
 around the current directory on each opening; it does not scan the entire disk or maintain an on-disk index.
