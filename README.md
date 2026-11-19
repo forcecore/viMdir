@@ -1,8 +1,19 @@
 # vimdir
 
-A Linux terminal file manager inspired by MDIR III: a blue screen, one directory
+A Linux terminal file manager inspired by MDIR III: one directory
 spread across columns, Vim-style modes, and keyboard file commands. Written from
 scratch in Rust; `dos/` and `linm/` are references, not build dependencies.
+
+The file browser uses your terminal's default foreground and background, so it
+follows themes such as Breeze and Solarized. File colors use `LS_COLORS`, as with
+`ls --color`: directories, links, executables, and configured filename suffixes
+share the same rules in local, SSH, recursive-find, and F9 destination listings.
+When `LS_COLORS` is unset, standard file-type colors apply (blue directories,
+cyan links, green executables); ordinary files use the terminal foreground.
+Dotfiles receive no special color. Set `LS_COLORS` before launching vimdir;
+explicit colors in that variable take precedence over terminal defaults.
+The cursor uses reverse video; marked entries retain their file colors with a
+`*` indicator and bold text. Dialog, menu, and status-bar palettes are unchanged.
 
 ## Run — and return your shell to the directory you browsed
 

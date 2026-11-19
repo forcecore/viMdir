@@ -3,6 +3,7 @@ mod bookmarks;
 mod compress;
 mod config;
 mod connections;
+mod file_colors;
 mod file_info;
 mod files;
 mod find;

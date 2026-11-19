@@ -1,5 +1,7 @@
 //! Drives the real binary through a PTY; checks shell cwd and file deletion against the filesystem.
 use anyhow::{Context, Result, bail, ensure};
+#[path = "support/file_colors.rs"]
+mod file_color_cases;
 #[path = "support/recursive_find.rs"]
 mod recursive_find_cases;
 use std::{

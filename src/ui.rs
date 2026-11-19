@@ -18,6 +18,12 @@ const REMOTE_ACCENT: Color = Color::Rgb(255, 200, 110);
 
 pub const HELP: &str = "vimdir · Modal Rust edition
 
+FILE BROWSER COLORS
+  Background / text   Terminal defaults; follows your terminal theme
+  File colors         LS_COLORS, as used by ls --color; standard types if unset
+  Listings            Same colors locally, over SSH, in find and F9 browsing
+  Cursor / marks      Reverse video cursor; marked entries have * and bold text
+
 NORMAL / VISUAL
   hjkl / arrows       Move cursor (h/l move between file columns)
   Enter               Enter directory or view file
@@ -260,7 +266,7 @@ fn draw_text_input(frame: &mut Frame, area: Rect, text: &str, cursor_byte: usize
 }
 
 fn active_cursor() -> Style {
-    bar().add_modifier(Modifier::BOLD)
+    crate::file_colors::base().add_modifier(Modifier::REVERSED | Modifier::BOLD)
 }
 
 fn remote_base() -> Style {
@@ -340,7 +346,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         parts[1],
     );
     if let Some(mut peer) = app.peer.take() {
-        let inactive_cursor = Style::default().fg(Color::Gray).bg(Color::DarkGray);
+        let inactive_cursor = crate::file_colors::base().add_modifier(Modifier::UNDERLINED);
         let panes = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
             .split(parts[2]);
         let labels = (format!("> {}", app.endpoint_label()), peer.endpoint_label());
@@ -1098,6 +1104,7 @@ fn draw_tree(frame: &mut Frame, tree: &crate::tree::Tree, purpose: &TreePurpose)
 }
 
 fn draw_entries(frame: &mut Frame, area: Rect, app: &mut App, cursor_style: Style) {
+    frame.render_widget(Block::default().style(crate::file_colors::base()), area);
     if app.recursive.is_some() {
         draw_find_entries(frame, area, app, cursor_style);
         return;
@@ -1112,7 +1119,7 @@ fn draw_entries(frame: &mut Frame, area: Rect, app: &mut App, cursor_style: Styl
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Plain)
-            .border_style(base().fg(CYAN))
+            .border_style(crate::file_colors::base().fg(Color::Cyan))
             .title(if region.width >= 43 {
                 " Name                    Size   Modified "
             } else {
@@ -1126,21 +1133,15 @@ fn draw_entries(frame: &mut Frame, area: Rect, app: &mut App, cursor_style: Styl
                 break;
             };
             let selected = app.selected.contains(&entry.path);
-            let color = if entry.directory {
-                Color::LightRed
-            } else if entry.link {
-                Color::LightCyan
-            } else if entry.executable {
-                Color::LightGreen
-            } else if entry.name.starts_with('.') {
-                Color::LightMagenta
-            } else {
-                WHITE
-            };
             let style = if index == app.cursor {
                 cursor_style
             } else {
-                base().fg(if selected { Color::Yellow } else { color })
+                let style = crate::file_colors::entry_style(entry);
+                if selected {
+                    style.add_modifier(Modifier::BOLD)
+                } else {
+                    style
+                }
             };
             let style = if !app.search.is_empty()
                 && !entry.parent
@@ -1194,7 +1195,7 @@ fn draw_entries(frame: &mut Frame, area: Rect, app: &mut App, cursor_style: Styl
 fn draw_find_entries(frame: &mut Frame, area: Rect, app: &mut App, cursor_style: Style) {
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(base().fg(CYAN))
+        .border_style(crate::file_colors::base().fg(Color::Cyan))
         .title(" Relative path · h/l scroll · Enter reveals ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -1211,12 +1212,13 @@ fn draw_find_entries(frame: &mut Frame, area: Rect, app: &mut App, cursor_style:
         let index = start + row;
         let style = if index == app.cursor {
             cursor_style
-        } else if entry.link {
-            base().fg(Color::LightCyan)
-        } else if entry.directory {
-            base().fg(Color::LightRed)
         } else {
-            base()
+            let style = crate::file_colors::entry_style(entry);
+            if app.selected.contains(&entry.path) {
+                style.add_modifier(Modifier::BOLD)
+            } else {
+                style
+            }
         };
         let path = entry.path.strip_prefix(&app.cwd).unwrap_or(&entry.path);
         let label = format!(

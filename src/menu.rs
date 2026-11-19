@@ -160,7 +160,7 @@ impl Command {
             Self::View => ("View", "F3"),
             Self::ChangeDirectory => ("Change directory", ":cd"),
             Self::Shell => ("Shell command", "!"),
-            Self::Help => ("Help", "F1"),
+            Self::Help => ("Help (keys and file colors)", "F1"),
             Self::Quit => (
                 if context == Context::Local {
                     "Exit to shell"

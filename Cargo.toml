@@ -17,6 +17,7 @@ serde-saphyr = "2.1.1"
 openssh-sftp-client = { version = "0.15", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "time", "sync"] }
 futures-util = "0.3"
+lscolors = { version = "0.21", default-features = false, features = ["crossterm"] }
 
 [dev-dependencies]
 vt100 = "0.18"
