@@ -1771,13 +1771,13 @@ eval "$vimdir_shell_command""#;
                         }
                         K::PageUp => {
                             dialog.cursor = dialog.cursor.saturating_sub(
-                                terminal.size()?.height.saturating_sub(8).max(1) as usize,
+                                terminal.size()?.height.saturating_sub(8).clamp(1, 26) as usize,
                             );
                             None
                         }
                         K::PageDown => {
                             dialog.cursor = (dialog.cursor
-                                + terminal.size()?.height.saturating_sub(8).max(1) as usize)
+                                + terminal.size()?.height.saturating_sub(8).clamp(1, 26) as usize)
                                 .min(last);
                             None
                         }

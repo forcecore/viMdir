@@ -894,7 +894,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 let popup = centered(
                     area,
                     area.width.saturating_sub(4),
-                    area.height.saturating_sub(2),
+                    text.lines()
+                        .count()
+                        .saturating_add(2)
+                        .min(area.height.saturating_sub(2) as usize) as u16,
                 );
                 frame.render_widget(Clear, popup);
                 let block = Block::default()
@@ -1346,10 +1349,12 @@ fn draw_bookmarks(
     dialog: &BookmarkDialog,
     directory: &std::path::Path,
 ) {
+    let letters = dialog.letters();
+    // All 26 slots, two hint rows, two feedback rows, and borders.
     let popup = centered(
         area,
         area.width.saturating_sub(4).min(100),
-        area.height.saturating_sub(2),
+        32.min(area.height.saturating_sub(2)),
     );
     frame.render_widget(Clear, popup);
     let block = Block::default()
@@ -1374,7 +1379,6 @@ fn draw_bookmarks(
         Paragraph::new(hint).style(base().fg(Color::Yellow)),
         sections[0],
     );
-    let letters = dialog.letters();
     let start = dialog
         .cursor
         .saturating_sub(sections[1].height.saturating_sub(1) as usize);
