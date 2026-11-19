@@ -79,6 +79,11 @@ COMMAND MENU
   SSH/SFTP            Connect, or disconnect/switch pane/rsync when connected
   Availability        Local-only actions are omitted on the remote pane
 
+YES/NO CONFIRMATIONS
+  h/l or Left/Right   Toggle Yes/No; Tab/Shift+Tab also toggle
+  Y / N               Select Yes / No; Enter accepts; Esc cancels
+                      Text-input dialogs keep h/l as text
+
 BOOKMARKS
   m, then a-z         Save the current folder; the list shows occupied/empty slots
   ', then a-z         Jump to a saved folder; arrows and Enter also choose a slot
@@ -527,7 +532,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     rows[2],
                 );
                 frame.render_widget(
-                    Paragraph::new("Y/N or ←→/Tab: choose · Enter: accept · Esc: cancel")
+                    Paragraph::new("Y/N or h/l/←→/Tab: choose · Enter: accept · Esc: cancel")
                         .style(remote_accent()),
                     rows[3],
                 );
@@ -543,7 +548,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     .borders(Borders::ALL)
                     .border_type(BorderType::Double)
                     .title(" Extract confirmation ")
-                    .title_bottom(" Y/N or ←→/Tab choose · Enter accept · Esc cancel ")
+                    .title_bottom(" Y/N or h/l/←→/Tab choose · Enter accept · Esc cancel ")
                     .style(base());
                 let inner = block.inner(popup);
                 frame.render_widget(block, popup);
@@ -709,7 +714,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 ]);
                 frame.render_widget(Paragraph::new(buttons).style(base()), sections[3]);
                 frame.render_widget(
-                    Paragraph::new("Y/N choose · Enter accept · Esc cancel")
+                    Paragraph::new("Y/N or h/l/←→/Tab choose · Enter accept · Esc cancel")
                         .style(base().fg(Color::Yellow)),
                     sections[4],
                 );
@@ -803,8 +808,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 ]);
                 frame.render_widget(Paragraph::new(buttons), regions[2]);
                 frame.render_widget(Paragraph::new(match action {
-                        DeleteAction::Trash => "Y/N or ←→/Tab choose · Enter accept · Esc cancel\nRecoverable from your desktop trash. Directories include contents.",
-                        DeleteAction::Permanent => "Y/N or ←→/Tab choose · Enter accept · Esc cancel\nPermanent removal, including all directory contents.",
+                        DeleteAction::Trash => "Y/N or h/l/←→/Tab choose · Enter accept · Esc cancel\nRecoverable from your desktop trash. Directories include contents.",
+                        DeleteAction::Permanent => "Y/N or h/l/←→/Tab choose · Enter accept · Esc cancel\nPermanent removal, including all directory contents.",
                     }).style(base().fg(Color::Yellow)), regions[3]);
             }
             Modal::Tree { tree, purpose } => draw_tree(frame, tree, purpose),
@@ -1655,7 +1660,10 @@ fn draw_transfer(frame: &mut Frame, area: Rect, transfer: &Transfer, host: &str)
                     remote_focus()
                 },
             ),
-            Span::styled("  Y/N then Enter · Esc cancels", remote_accent()),
+            Span::styled(
+                "  Y/N or h/l/←→/Tab · Enter accepts · Esc cancels",
+                remote_accent(),
+            ),
         ])),
         rows[5],
     );

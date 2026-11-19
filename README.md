@@ -183,6 +183,10 @@ The header shows **NORMAL**, **VISUAL**, **SEARCH**, **COMMAND**, **SHELL**, or 
 active dialog. Letters are actions in Normal mode; use `/` to search filenames.
 Typing in a dialog, command, shell input, or Search mode enters text normally.
 
+In Yes/No-only confirmations, **h/l** toggle the selection just like **Left/Right**
+or **Tab/Shift+Tab**. **Y/N** select Yes/No directly; **Enter** accepts and **Esc**
+cancels. Dialogs with text inputs keep **h/l** as text.
+
 Editable fields show a terminal cursor at the insertion point: mkdir, rename,
 change directory, copy/move destinations, commands, wildcard input, SSH targets,
 archive names, and searches in the main browser, F9 chooser, and MCD tree.
@@ -531,7 +535,7 @@ archives, or the highlighted archive if none are marked. The dialog lists the
 archive count and filenames under **Input archive(s)**, followed by the output
 folder under **Extract into**, with **No** selected by default.
 Press **Y then Enter** to start; **N then Enter**, Enter on the default No, or
-**Esc** cancels while preserving marks. Arrow keys or Tab also switch Yes/No.
+**Esc** cancels while preserving marks. Left/Right, h/l, or Tab also switch Yes/No.
 Ark starts only after confirmation, using the captured list of archive paths.
 Vimdir invokes the external program directly:
 

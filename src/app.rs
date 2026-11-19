@@ -1834,7 +1834,9 @@ eval "$vimdir_shell_command""#;
                         }
                         K::Char('y' | 'Y') => confirm = true,
                         K::Char('n' | 'N') => confirm = false,
-                        K::Left | K::Right | K::Tab | K::BackTab => confirm = !confirm,
+                        K::Left | K::Right | K::Char('h' | 'l') | K::Tab | K::BackTab => {
+                            confirm = !confirm
+                        }
                         _ => {}
                     }
                     self.modal = Some(Modal::CloseRemote { confirm });
@@ -1854,7 +1856,7 @@ eval "$vimdir_shell_command""#;
                         }
                         K::Char('y' | 'Y') => transfer.confirm = true,
                         K::Char('n' | 'N') => transfer.confirm = false,
-                        K::Tab | K::Left | K::Right | K::BackTab => {
+                        K::Tab | K::Left | K::Right | K::Char('h' | 'l') | K::BackTab => {
                             transfer.confirm = !transfer.confirm
                         }
                         _ => {}
@@ -2025,7 +2027,9 @@ eval "$vimdir_shell_command""#;
                         }
                         K::Char('y' | 'Y') => confirm = true,
                         K::Char('n' | 'N') => confirm = false,
-                        K::Left | K::Right | K::Tab | K::BackTab => confirm = !confirm,
+                        K::Left | K::Right | K::Char('h' | 'l') | K::Tab | K::BackTab => {
+                            confirm = !confirm
+                        }
                         _ => {}
                     }
                     self.modal = Some(Modal::Extract { targets, confirm });
@@ -2057,7 +2061,9 @@ eval "$vimdir_shell_command""#;
                             self.modal = Some(Modal::Input(input));
                             return Ok(());
                         }
-                        K::Left | K::Right | K::Tab | K::BackTab => confirm = !confirm,
+                        K::Left | K::Right | K::Char('h' | 'l') | K::Tab | K::BackTab => {
+                            confirm = !confirm
+                        }
                         K::Char('y' | 'Y') => confirm = true,
                         K::Char('n' | 'N') => confirm = false,
                         _ => {}
@@ -2168,7 +2174,9 @@ eval "$vimdir_shell_command""#;
                             self.status = "Deletion cancelled".into();
                             return Ok(());
                         }
-                        K::Left | K::Right | K::Tab | K::BackTab => confirm = !confirm,
+                        K::Left | K::Right | K::Char('h' | 'l') | K::Tab | K::BackTab => {
+                            confirm = !confirm
+                        }
                         K::Char('y' | 'Y') => confirm = true,
                         K::Char('n' | 'N') => confirm = false,
                         _ => {}

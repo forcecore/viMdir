@@ -847,6 +847,89 @@ fn deletion_confirms_current_or_marked_files_and_preserves_cancelled_files() -> 
     result
 }
 
+#[test]
+fn yes_no_dialog_h_l_toggle_like_arrows_without_intercepting_filename_input() -> Result<()> {
+    let fixture = test_temp_dir()?.join(format!(
+        "vd-confirm-h-l-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing confirmation key fixtures {}", fixture.display());
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let choices: &[(&[u8], bool)] = &[
+            (b"h\r", true),
+            (b"l\r", true),
+            (b"hh\r", false),
+            (b"ll\r", false),
+            (b"hl\r", false),
+            (b"yh\r", false),
+            (b"yl\r", false),
+        ];
+        for (index, (keys, delete)) in choices.iter().enumerate() {
+            let root = fixture.join(format!("case-{index}"));
+            let source = root.join("alpha.txt");
+            let keep = root.join("keep.txt");
+            eprintln!("Writing fixtures {}, {}", source.display(), keep.display());
+            fs::create_dir_all(root.join("home"))?;
+            fs::write(&source, b"selected payload")?;
+            fs::write(&keep, b"unselected control")?;
+            let mut session = Session::launch("/bin/bash", &root, &root.join("cwd"))?;
+            let start = session.output.len();
+            session.terminal.write_all(b"/alpha\rD")?;
+            session.wait_for(start, b"Permanently delete")?;
+            eprintln!("Reading source before confirmation {}", source.display());
+            ensure!(
+                fs::read(&source)? == b"selected payload",
+                "Deleted before Enter"
+            );
+            let start = session.output.len();
+            session.terminal.write_all(keys)?;
+            session.wait_for(start, if *delete { b"Deleted" } else { b"cancelled" })?;
+            session.finish()?;
+            eprintln!(
+                "Reading confirmation results {}, {}",
+                source.display(),
+                keep.display()
+            );
+            ensure!(
+                source.try_exists()? != *delete,
+                "Wrong h/l choice: {keys:?}"
+            );
+            ensure!(
+                fs::read(&keep)? == b"unselected control",
+                "Unselected file changed"
+            );
+            if !delete {
+                ensure!(
+                    fs::read(&source)? == b"selected payload",
+                    "Cancel changed source"
+                );
+            }
+        }
+        let root = fixture.join("text-input");
+        fs::create_dir_all(root.join("home"))?;
+        let source = root.join("alpha.txt");
+        let target = root.join("hall.txt");
+        eprintln!("Writing text input fixture {}", source.display());
+        fs::write(&source, b"filename input control")?;
+        let mut session = Session::launch("/bin/bash", &root, &root.join("cwd"))?;
+        session.terminal.write_all(b"/alpha\r")?;
+        session.rename_current("hall.txt")?;
+        session.finish()?;
+        eprintln!("Reading text input result {}", target.display());
+        ensure!(
+            fs::read(&target)? == b"filename input control",
+            "h/l were not typed literally"
+        );
+        ensure!(!source.try_exists()?, "Rename did not run");
+        Ok(())
+    })();
+    eprintln!("Removing confirmation key fixtures {}", fixture.display());
+    fs::remove_dir_all(&fixture)?;
+    result
+}
+
 fn trash_infos(root: &Path) -> Result<BTreeSet<PathBuf>> {
     let info = root.join("xdg-data/Trash/info");
     if !info.try_exists()? {
@@ -3506,7 +3589,16 @@ printf 'extracted fixture' > "$ARK_RECORD/extracted.txt"
             if case == "marked" {
                 session.terminal.write_all(b" /bravo\r /keep\r")?;
             }
-            for cancel in [b"\r".as_slice(), b"n\r", b"\x1b", b"yn\r", b"y\x1b"] {
+            for cancel in [
+                b"\r".as_slice(),
+                b"n\r",
+                b"\x1b",
+                b"yn\r",
+                b"y\x1b",
+                b"hh\r",
+                b"ll\r",
+                b"hl\r",
+            ] {
                 let start = session.output.len();
                 session.terminal.write_all(b"x")?;
                 session.wait_for(start, b"Extract confirmation")?;
@@ -3519,10 +3611,13 @@ printf 'extracted fixture' > "$ARK_RECORD/extracted.txt"
                 let screen = session.screen.screen().contents();
                 ensure!(
                     screen.contains("Input archive") && screen.contains("Extract into:"),
-                    "Confirmation did not distinguish input archives from output folder"
+                    "Confirmation did not distinguish input archives from output folder: {screen}"
                 );
                 let start = session.output.len();
                 session.terminal.write_all(cancel)?;
+                // The previous cancellation status remains visible beneath the next dialog.
+                // Wait for the dialog to close before matching that repeated status text.
+                session.wait_for(start, b"[NORMAL]")?;
                 session.wait_for(start, b"Extraction cancelled")?;
                 ensure!(
                     !browser.join("args").exists() && !browser.join("extracted.txt").exists(),
@@ -3538,7 +3633,11 @@ printf 'extracted fixture' > "$ARK_RECORD/extracted.txt"
             let start = session.output.len();
             session.terminal.write_all(b"x")?;
             session.wait_for(start, b"Extract confirmation")?;
-            session.terminal.write_all(b"y")?;
+            session.terminal.write_all(match case {
+                "cursor" => b"h",
+                "marked" => b"l",
+                _ => b"y",
+            })?;
             thread::sleep(Duration::from_millis(50));
             session.pump()?;
             ensure!(
