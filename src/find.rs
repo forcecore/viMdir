@@ -1,6 +1,7 @@
 //! Bounded recursive filename discovery; display labels never replace operation paths.
+use crate::logging::{self, Group};
 use crate::{
-    files::{self, ENTRY_LIMIT, Entry},
+    files::{ENTRY_LIMIT, Entry},
     remote::Remote,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -71,6 +72,7 @@ pub struct Scan {
 }
 
 pub struct Reporter {
+    group: Group,
     cancel: Arc<AtomicBool>,
     sender: SyncSender<Event>,
     pub summary: Summary,
@@ -274,6 +276,11 @@ impl Scan {
         let (sender, events) = mpsc::sync_channel(128);
         let cancel = Arc::new(AtomicBool::new(false));
         let reporter = Reporter {
+            group: if request.remote.is_some() {
+                Group::Ssh
+            } else {
+                Group::Navigation
+            },
             cancel: cancel.clone(),
             sender,
             summary: Summary::default(),
@@ -326,7 +333,11 @@ impl Reporter {
     }
 
     pub fn issue(&mut self, path: &Path, error: &dyn std::fmt::Display) -> Result<()> {
-        files::trace(&format!("[VIMDIR-15] Recursive find: {error}"), path)?;
+        logging::error(
+            self.group,
+            &format!("[VIMDIR-15] Recursive find: {error}"),
+            path,
+        )?;
         self.summary.errors += 1;
         let mut sample = None;
         if self.summary.issues.len() < ISSUE_SAMPLES {
@@ -368,7 +379,11 @@ fn visit_local(
             &"Directory nesting exceeds find depth limit (512)",
         );
     }
-    files::trace("READ recursive find directory", directory)?;
+    logging::trace(
+        Group::Navigation,
+        "READ recursive find directory",
+        directory,
+    )?;
     let items = match std::fs::read_dir(directory) {
         Ok(items) => items,
         Err(error) => return reporter.issue(directory, &error),
@@ -466,6 +481,7 @@ pub fn validate_names(paths: &[PathBuf]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files;
     use std::{
         fs,
         os::unix::fs::{PermissionsExt, symlink},

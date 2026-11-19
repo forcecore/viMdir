@@ -1,5 +1,7 @@
 //! Recent successful SFTP targets and editing/completion for the connection prompt.
+#[cfg(test)]
 use crate::files;
+use crate::logging::{self, Group};
 use anyhow::{Context, Result, ensure};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::{Deserialize, Serialize};
@@ -78,7 +80,7 @@ impl History {
     }
 
     fn read(path: PathBuf) -> Result<Self> {
-        files::trace("READ recent SFTP connections", &path)?;
+        logging::trace(Group::Ssh, "READ recent SFTP connections", &path)?;
         let file = match fs::File::open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => {
@@ -140,7 +142,7 @@ impl History {
             "Connection history exceeds size limit; target is too long"
         );
         let directory = self.path.parent().context("History directory missing")?;
-        files::trace("WRITE connection history directory", directory)?;
+        logging::trace(Group::Ssh, "WRITE connection history directory", directory)?;
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -150,7 +152,7 @@ impl History {
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         ));
-        files::trace("WRITE temporary connection history", &temporary)?;
+        logging::trace(Group::Ssh, "WRITE temporary connection history", &temporary)?;
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -160,12 +162,12 @@ impl History {
             file.write_all(encoded.as_bytes())?;
             file.sync_all()?;
             drop(file);
-            files::trace("WRITE recent SFTP connections", &self.path)?;
+            logging::trace(Group::Ssh, "WRITE recent SFTP connections", &self.path)?;
             fs::rename(&temporary, &self.path)?;
             Ok(())
         })();
         if let Err(error) = result {
-            files::trace("REMOVE failed history write", &temporary)?;
+            logging::trace(Group::Ssh, "REMOVE failed history write", &temporary)?;
             fs::remove_file(&temporary).with_context(|| {
                 format!("{error:#}; also failed to remove {}", temporary.display())
             })?;

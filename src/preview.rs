@@ -1,5 +1,6 @@
 //! Private compressed remote previews, bounded independently of remote metadata.
 use crate::files;
+use crate::logging::{self, Group};
 use anyhow::{Context, Result, ensure};
 use std::{
     fmt, fs,
@@ -47,14 +48,15 @@ impl Prepared {
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         ));
-        files::trace("WRITE remote preview folder", &directory)?;
+        logging::trace(Group::Ssh, "WRITE remote preview folder", &directory)?;
         fs::DirBuilder::new().mode(0o700).create(&directory)?;
         let prepared = Self {
             path: directory.join("view").join(name),
             compressed: directory.join("download.gz"),
             directory: Some(directory.clone()),
         };
-        files::trace(
+        logging::trace(
+            Group::Ssh,
             "WRITE remote preview content folder",
             &directory.join("view"),
         )?;
@@ -66,7 +68,7 @@ impl Prepared {
 
     pub fn remove(mut self) -> Result<()> {
         let directory = self.directory.as_ref().context("Preview already removed")?;
-        files::trace("REMOVE remote preview folder", directory)?;
+        logging::trace(Group::Ssh, "REMOVE remote preview folder", directory)?;
         fs::remove_dir_all(directory)
             .with_context(|| format!("Remove remote preview folder {}", directory.display()))?;
         self.directory = None;
@@ -79,9 +81,14 @@ impl Drop for Prepared {
         let Some(directory) = self.directory.take() else {
             return;
         };
-        let _ = files::trace("REMOVE cancelled/failed remote preview folder", &directory);
+        let _ = logging::trace(
+            Group::Ssh,
+            "REMOVE cancelled/failed remote preview folder",
+            &directory,
+        );
         if let Err(error) = fs::remove_dir_all(&directory) {
-            let _ = files::trace(
+            let _ = logging::error(
+                Group::Ssh,
                 &format!("[VIMDIR-11] Preview cleanup failed: {error}"),
                 &directory,
             );
@@ -111,7 +118,7 @@ async fn stream_to_file(
     limit_bytes: u64,
     progress: &AtomicU64,
 ) -> Result<u64> {
-    files::trace("WRITE remote preview file", path)?;
+    logging::trace(Group::Ssh, "WRITE remote preview file", path)?;
     let mut destination = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -175,7 +182,11 @@ pub async fn download(
     .context(
         "[VIMDIR-11] Compressed remote download failed; remote shell access and gzip are required",
     )?;
-    files::trace("READ compressed remote preview", &prepared.compressed)?;
+    logging::trace(
+        Group::Ssh,
+        "READ compressed remote preview",
+        &prepared.compressed,
+    )?;
     let mut decompress = Command::new("gzip");
     decompress
         .args(["-d", "-c", "--"])

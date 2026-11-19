@@ -1,5 +1,7 @@
 //! Persistent directory marks, separated by local browsing and SSH user/host.
+#[cfg(test)]
 use crate::files;
+use crate::logging::{self, Group};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -74,7 +76,7 @@ impl Scope {
 
 impl Saved {
     fn read(path: &Path) -> Result<Self> {
-        files::trace("READ directory bookmarks", path)?;
+        logging::trace(Group::Bookmarks, "READ directory bookmarks", path)?;
         let file = match fs::File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
@@ -215,13 +217,13 @@ impl Store {
             .path
             .parent()
             .context("Bookmark storage directory missing")?;
-        files::trace("WRITE bookmark storage directory", parent)?;
+        logging::trace(Group::Bookmarks, "WRITE bookmark storage directory", parent)?;
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(parent)?;
         let lock_path = parent.join("bookmarks.lock");
-        files::trace("WRITE bookmark lock", &lock_path)?;
+        logging::trace(Group::Bookmarks, "WRITE bookmark lock", &lock_path)?;
         let lock = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -245,7 +247,7 @@ impl Store {
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         ));
-        files::trace("WRITE temporary bookmarks", &temporary)?;
+        logging::trace(Group::Bookmarks, "WRITE temporary bookmarks", &temporary)?;
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -255,12 +257,12 @@ impl Store {
             file.write_all(encoded.as_bytes())?;
             file.sync_all()?;
             drop(file);
-            files::trace("WRITE directory bookmarks", &self.path)?;
+            logging::trace(Group::Bookmarks, "WRITE directory bookmarks", &self.path)?;
             fs::rename(&temporary, &self.path)?;
             Ok(())
         })();
         if let Err(error) = result {
-            files::trace("REMOVE failed bookmark write", &temporary)?;
+            logging::trace(Group::Bookmarks, "REMOVE failed bookmark write", &temporary)?;
             fs::remove_file(&temporary).with_context(|| {
                 format!("{error:#}; also failed to remove {}", temporary.display())
             })?;

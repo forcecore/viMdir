@@ -258,10 +258,10 @@ impl App {
             return;
         };
         let text = format!(
-            "{} scan errors; first {} shown. All failed paths are recorded in {}.\n\n{}\n\nEsc to return",
+            "{} scan errors; first {} shown. {}\n\n{}\n\nEsc to return",
             view.summary.errors,
             view.summary.issues.len(),
-            self.log_path.display(),
+            crate::logging::error_notice(),
             view.summary.issues.join("\n\n")
         );
         self.view("Recursive find errors".into(), text);

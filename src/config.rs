@@ -1,5 +1,4 @@
-//! Extension viewer configuration, validated once per session.
-use crate::files;
+//! Session configuration, validated once at startup.
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
@@ -14,6 +13,8 @@ use std::{
 #[derive(Default)]
 pub struct Config {
     viewers: Vec<Association>,
+    pub logging: crate::logging::Settings,
+    pub path: Option<PathBuf>,
 }
 
 struct Association {
@@ -24,6 +25,8 @@ struct Association {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
+    #[serde(default)]
+    logging: crate::logging::Settings,
     #[serde(default)]
     viewers: BTreeMap<String, ViewerRule>,
 }
@@ -53,18 +56,22 @@ impl Config {
     }
 
     fn read(path: &Path) -> Result<Self> {
-        files::trace("READ viewer config", path)?;
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
             Err(err) if err.kind() == ErrorKind::NotFound => {
-                files::trace("Viewer config absent; using PAGER", path)?;
-                return Ok(Self::default());
+                return Ok(Self {
+                    path: Some(path.to_path_buf()),
+                    ..Self::default()
+                });
             }
             Err(err) => {
                 return Err(err).with_context(|| format!("Read configuration {}", path.display()));
             }
         };
-        Self::parse(&text).with_context(|| format!("Invalid configuration {}", path.display()))
+        let mut config = Self::parse(&text)
+            .with_context(|| format!("Invalid configuration {}", path.display()))?;
+        config.path = Some(path.to_path_buf());
+        Ok(config)
     }
 
     fn parse(text: &str) -> Result<Self> {
@@ -119,7 +126,11 @@ impl Config {
             })
             .collect();
         viewers.sort_by_key(|rule| std::cmp::Reverse(rule.suffix.len()));
-        Ok(Self { viewers })
+        Ok(Self {
+            viewers,
+            logging: raw.logging,
+            path: None,
+        })
     }
 
     pub fn viewer_for(&self, path: &Path) -> Option<Command> {
@@ -143,6 +154,33 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::files;
+
+    #[test]
+    fn logging_switches_are_optional_independent_and_strict() {
+        for yaml in [
+            "{}",
+            "logging: {}",
+            "logging: {ssh: true}",
+            "logging: {errors: false, files: true, navigation: true}",
+            "logging: {archives: true, viewers: true, bookmarks: true, app: true}",
+        ] {
+            assert!(Config::parse(yaml).is_ok(), "Valid config rejected: {yaml}");
+        }
+        for yaml in [
+            "logging: {sshh: true}",
+            "logging: {errors: 0}",
+            "logging: {ssh: 'false'}",
+            "logging: {files: null}",
+            "logging: false",
+            "verbosity_level: 1",
+        ] {
+            assert!(
+                Config::parse(yaml).is_err(),
+                "Invalid config accepted: {yaml}"
+            );
+        }
+    }
 
     #[test]
     fn extension_matching_is_literal_case_insensitive_and_prefers_compound_suffixes() {

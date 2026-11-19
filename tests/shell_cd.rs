@@ -5901,6 +5901,170 @@ fn f9_information_adds_optional_file_output_and_preserves_metadata_and_sources()
 }
 
 #[test]
+fn logging_defaults_are_lazy_and_feature_switches_leave_shell_handoffs_working() -> Result<()> {
+    let fixture = test_temp_dir()?.join(format!(
+        "vd-logging-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    ));
+    eprintln!("Writing logging PTY fixtures {}", fixture.display());
+    fs::create_dir(&fixture)?;
+    let result = (|| -> Result<()> {
+        let path = std::env::var_os("PATH").context("PATH missing")?;
+        for (case, yaml, diagnostic_group) in [
+            ("missing", None, None),
+            ("defaults", Some("logging: {}"), None),
+            ("disabled", Some("logging: {errors: false}"), None),
+            (
+                "ssh-only",
+                Some("logging: {errors: false, ssh: true}"),
+                None,
+            ),
+            (
+                "ssh-prompt",
+                Some("logging: {errors: false, ssh: true}"),
+                Some("ssh"),
+            ),
+            (
+                "navigation",
+                Some("logging: {errors: false, navigation: true}"),
+                Some("navigation"),
+            ),
+            (
+                "app",
+                Some("logging: {errors: false, app: true}"),
+                Some("app"),
+            ),
+        ] {
+            let root = fixture.join(case);
+            let base = root.join("temporary");
+            let child = root.join("child");
+            let config = root.join("home/.config/vimdir/config.yaml");
+            let marker = root.join("final-cwd");
+            eprintln!("Writing logging case fixtures {}", root.display());
+            fs::create_dir_all(config.parent().unwrap())?;
+            fs::create_dir(&base)?;
+            fs::create_dir(&child)?;
+            fs::write(base.join("keep"), b"negative control")?;
+            if let Some(yaml) = yaml {
+                eprintln!("Writing logging config {}", config.display());
+                fs::write(&config, yaml)?;
+            }
+            let private = base.join(format!("vimdir-{}", unsafe { libc::getuid() }));
+            let mut session = Session::launch_with_env(
+                "/bin/bash",
+                &root,
+                &marker,
+                &path,
+                &[("TMPDIR", base.as_os_str())],
+            )?;
+            wait_for_fresh_listing_ready(&mut session, 0)?;
+            if case == "ssh-prompt" {
+                let start = session.output.len();
+                session.terminal.write_all(b"s")?;
+                session.wait_for(start, b"SFTP: SSH alias")?;
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b")?;
+                session.wait_for(start, b"[NORMAL]")?;
+            }
+            session.shell_command("cd child")?;
+            ensure!(
+                session
+                    .screen
+                    .screen()
+                    .contents()
+                    .contains(&child.to_string_lossy().to_string()),
+                "Shell handoff did not change cwd for {case}"
+            );
+            let list_logs = || -> Result<Vec<PathBuf>> {
+                eprintln!("Reading log directory {}", private.display());
+                Ok(fs::read_dir(&private)?
+                    .map(|entry| entry.map(|entry| entry.path()))
+                    .collect::<std::io::Result<Vec<_>>>()?
+                    .into_iter()
+                    .filter(|path| path.extension().is_some_and(|extension| extension == "log"))
+                    .collect())
+            };
+            ensure!(
+                list_logs()?.is_empty() == diagnostic_group.is_none(),
+                "Unexpected diagnostic logging for {case}"
+            );
+            // A failed shell command exercises the real application error boundary.
+            session.shell_command("false")?;
+            ensure!(
+                session
+                    .frames
+                    .iter()
+                    .any(|(_, frame)| frame.contains("Command exited with")),
+                "Failure was not shown in the UI for {case}"
+            );
+            if !matches!(case, "missing" | "defaults") {
+                ensure!(
+                    session
+                        .frames
+                        .iter()
+                        .any(|(_, frame)| frame.contains("Error logging disabled")),
+                    "Error dialog incorrectly promised a log for {case}"
+                );
+            }
+            session.finish()?;
+            eprintln!("Reading shell cwd marker {}", marker.display());
+            ensure!(
+                fs::read_to_string(&marker)?.trim_end() == child.to_str().unwrap(),
+                "Shell cwd handoff failed for {case}"
+            );
+            let logs = list_logs()?;
+            let errors_enabled = matches!(case, "missing" | "defaults");
+            ensure!(
+                logs.len() == usize::from(errors_enabled || diagnostic_group.is_some()),
+                "Unexpected session log count for {case}: {logs:?}"
+            );
+            if let Some(log) = logs.first() {
+                eprintln!("Reading session log {}", log.display());
+                let text = fs::read_to_string(log)?;
+                ensure!(
+                    text.contains("ERROR app") == errors_enabled,
+                    "Error switch ignored for {case}: {text}"
+                );
+                ensure!(
+                    text.contains("TRACE ssh") == (case == "ssh-prompt")
+                        && !text.contains("TRACE files"),
+                    "Disabled feature emitted diagnostics: {text}"
+                );
+                if let Some(group) = diagnostic_group {
+                    ensure!(
+                        text.contains(&format!("TRACE {group}")),
+                        "Enabled group produced no events: {text}"
+                    );
+                } else {
+                    ensure!(
+                        !text.contains("TRACE "),
+                        "Default session produced diagnostic events: {text}"
+                    );
+                }
+            }
+            eprintln!("Reading temporary resource directory {}", private.display());
+            let remaining = fs::read_dir(&private)?
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            ensure!(
+                remaining == logs,
+                "Transient resources leaked: {remaining:?}"
+            );
+            eprintln!("Reading negative control {}", base.join("keep").display());
+            ensure!(
+                fs::read(base.join("keep"))? == b"negative control",
+                "Cleanup changed an unrelated file"
+            );
+        }
+        Ok(())
+    })();
+    eprintln!("Removing logging PTY fixtures {}", fixture.display());
+    fs::remove_dir_all(fixture)?;
+    result
+}
+
+#[test]
 fn runtime_logs_help_and_shell_handoff_share_the_private_uid_directory() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let fixture = test_temp_dir()?.join(format!(
@@ -5912,7 +6076,15 @@ fn runtime_logs_help_and_shell_handoff_share_the_private_uid_directory() -> Resu
     let root = fixture.join("work");
     let private = base.join(format!("vimdir-{}", unsafe { libc::getuid() }));
     eprintln!("Writing temporary-layout fixtures {}", fixture.display());
-    fs::create_dir_all(root.join("home"))?;
+    fs::create_dir_all(root.join("home/.config/vimdir"))?;
+    eprintln!(
+        "Writing logging configuration {}",
+        root.join("home/.config/vimdir/config.yaml").display()
+    );
+    fs::write(
+        root.join("home/.config/vimdir/config.yaml"),
+        "logging: {app: true}\n",
+    )?;
     fs::create_dir(&base)?;
     fs::write(base.join("keep"), b"negative control")?;
     let pager = fixture.join("pager");

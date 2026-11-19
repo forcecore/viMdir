@@ -234,7 +234,12 @@ SFTP
 TEMPORARY FILES AND LOGS
   Default directory   /tmp/vimdir-{UID}/; private to your user (mode 0700)
   TMPDIR override     $TMPDIR/vimdir-{UID}/; unsafe directory paths are rejected
-  Session logs        Filename is printed; logs remain after exit
+  Session logs        Created on first enabled event; retained after exit
+  Logging config      logging.errors: true by default; feature diagnostics off
+  Feature switches    ssh, files, navigation, archives, viewers, bookmarks, app
+                      Set a feature to true for diagnostics; errors are independent
+  Disable all logs    logging.errors: false; leave every feature false
+  Log path            Shown in error details when relevant and printed on exit
   Transient files     Help, remote previews, SSH controls, shell cwd handoffs
                       Cleaned on normal completion; a crash can leave files
   Archive staging     Beside the destination for atomic publication

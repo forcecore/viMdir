@@ -359,7 +359,7 @@ inside the F9 destination browser.
 Results are capped at **5,000 hits** and labeled **Find LIMIT 5000**, never complete.
 Stopped scans are partial; unreadable paths or traversal limits produce
 **Find incomplete**, with an error count and F12 **Find errors** for details.
-Every failed path is logged; the dialog retains the first 32 error samples.
+With `logging.errors` enabled (the default), every failed path is logged; the dialog retains the first 32 error samples.
 Traversal stops descending at 512 levels or paths longer than 4,096 bytes.
 The scanner streams directory entries through bounded queues rather than loading
 whole directory trees. Cancellation discards late results; a blocked filesystem
@@ -531,7 +531,8 @@ an SFTP-only account may therefore browse and copy but cannot synchronize.
 Rsync paths are passed literally, including spaces and wildcard characters;
 non-UTF-8 remote directory names currently require SFTP copy instead of rsync.
 Missing tools and connection failures are reported explicitly. Private SSH
-control folders are transient and logged under `/tmp/vimdir-{UID}/` by default;
+control folders are transient under `/tmp/vimdir-{UID}/` by default;
+enable `logging.ssh` to record their lifecycle;
 a crash may leave an empty `ssh-*` folder there.
 
 ## Extract here
@@ -595,7 +596,7 @@ Existing outputs, including symlinks, are refused. Ark writes into a private
 working folder beside the destination; after a successful exit and a nonempty
 regular output file, vimdir publishes it without replacing an existing file.
 Failures remove the working folder and preserve inputs. A process crash can
-leave a `.vimdir-compress-*` folder; its path is recorded in the log.
+leave a `.vimdir-compress-*` folder; enable `logging.archives` to record its lifecycle.
 Ark handles passwords, progress, and backend errors in its own dialogs. Some Ark
 errors can return exit status zero; vimdir checks that an output was produced
 but does not perform an archive-integrity test. Inspect Ark's messages too.
@@ -777,17 +778,53 @@ error rather than a fallback to loose files in `/tmp`.
 
 | Resource | Name inside the per-user directory | Lifetime |
 | --- | --- | --- |
-| Session log | `vimdir-{UID}-{PID}-*.log` | Retained after exit; no automatic rotation or expiry |
+| Session log | `vimdir-{UID}-{PID}-*.log` | Created on first enabled event; retained after exit; no rotation or expiry |
 | Pager help | `vimdir-help-*.txt` | Removed after the help pager exits |
 | Remote preview | `vimdir-preview-*/` | Removed after viewing, cancellation, or a handled failure |
 | SSH control socket | `ssh-*/s` | Removed when the connection is closed |
 | Shell cwd handoff | `vimdir-cwd.*` | Removed by the wrapper after exit; kept while suspended |
 
-Each session prints its log filename. Logs record directory reads and
-file-operation paths, not file contents. Crashes may leave temporary resources
-for inspection; logs remain until you remove them or the temporary directory is
-cleaned. Archive working folders stay beside their destination so publication
-can use an atomic rename on that filesystem.
+Logging is configured in the same `vimdir/config.yaml` as viewer associations:
+
+```yaml
+logging:
+  errors: true
+  ssh: false
+  files: false
+  navigation: false
+  archives: false
+  viewers: false
+  bookmarks: false
+  app: false
+```
+
+These are the defaults, including when the file or section is absent. Errors
+remain visible in the UI regardless of logging settings. `errors` controls all
+failure records independently: `ssh: false` suppresses SSH diagnostics but still
+logs SSH failures when `errors: true`. Feature switches enable diagnostic traces:
+
+| Switch | Diagnostic events |
+| --- | --- |
+| `ssh` | SSH/SFTP, transfers, sync, remote previews, connection history |
+| `files` | Local file metadata, copy, move, rename, trash, deletion |
+| `navigation` | Local directory listings, MCD, recursive traversal |
+| `archives` | Archive extraction, creation, and staging |
+| `viewers` | Local viewers and editors |
+| `bookmarks` | Bookmark storage and access |
+| `app` | Configuration, terminal lifecycle, help, temporary resources, shell commands |
+
+Omitted feature switches are false. Unknown keys and non-boolean values are
+errors; restart after editing. There is no `verbosity_level` option.
+Set `errors: false` and leave all feature switches false to disable file logging.
+
+The log is created only when the first enabled event occurs. A successful session
+with default settings creates no log. When a log exists, its filename is printed
+on exit and shown in relevant error details. Lines include timestamp, severity,
+feature, and operation paths, not file contents. Normal cancellation is diagnostic.
+Crashes may leave temporary resources for inspection; existing logs remain until
+you remove them or the temporary directory is cleaned. Archive working folders
+stay beside their destination so publication can use an atomic rename on that
+filesystem.
 
 The shell wrapper asks the binary for the validated temporary directory. You can
 inspect the same path without starting the terminal UI:
@@ -1001,7 +1038,8 @@ the SSH suite also verifies remote F9 moves and reuse after reconnecting with an
 explicit username for the same account and host.
 
 Temporary-path tests verify the per-user directory, ownership and permissions,
-symlink rejection, session-log placement, help and shell-handoff cleanup, and
+symlink rejection, session-log placement, lazy error-only defaults, feature filtering,
+fully disabled logging, help and shell-handoff cleanup, and
 unrelated-file preservation. The SSH suite verifies that control sockets and
 preview caches are created under the scoped directory before checking cleanup.
 

@@ -1,5 +1,5 @@
 //! Lazy directory tree for MCD. Filesystem reads happen only when opening a branch.
-use crate::files;
+use crate::logging::{self, Group};
 use anyhow::{Context, Result, bail};
 use crossterm::event::{KeyCode as K, KeyEvent, KeyModifiers as M};
 use std::{
@@ -46,7 +46,7 @@ impl Tree {
     pub fn open(cwd: &Path, hidden: bool) -> Result<Self> {
         // MCD intentionally excludes symlinks; locate the physical branch when
         // the file browser was entered through a logical symlink path.
-        files::trace("READ MCD location", cwd)?;
+        logging::trace(Group::Navigation, "READ MCD location", cwd)?;
         let cwd = cwd.canonicalize()?;
         let mut tree = Self {
             nodes: vec![Node {
@@ -89,7 +89,7 @@ impl Tree {
 
     fn children(&self) -> Result<Vec<Node>> {
         let node = &self.nodes[self.cursor];
-        files::trace("READ MCD branch", &node.path)?;
+        logging::trace(Group::Navigation, "READ MCD branch", &node.path)?;
         let mut children = Vec::new();
         let retained = self.nodes.len() - (self.subtree_end() - self.cursor - 1);
         for entry in fs::read_dir(&node.path)

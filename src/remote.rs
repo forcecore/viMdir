@@ -1,6 +1,7 @@
 //! OpenSSH owns authentication; this module owns SFTP protocol and transfer jobs.
 use crate::bookmarks::Scope as BookmarkScope;
 use crate::files::{self, ENTRY_LIMIT, Entry, Listing, Sort};
+use crate::logging::{self, Group};
 use crate::preview::{self, Prepared};
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, future::BoxFuture};
@@ -118,9 +119,10 @@ impl Drop for Remote {
     fn drop(&mut self) {
         let _ = self.child.start_kill(); // Reap the owned SSH child when the Tokio runtime shuts down.
         if let Some(dir) = self.control.parent() {
-            let _ = files::trace("REMOVE private SSH control folder", dir);
+            let _ = logging::trace(Group::Ssh, "REMOVE private SSH control folder", dir);
             if let Err(error) = fs::remove_dir_all(dir) {
-                let _ = files::trace(
+                let _ = logging::error(
+                    Group::Ssh,
                     &format!("[VIMDIR-9] SSH control cleanup failed: {error}"),
                     dir,
                 );
@@ -239,7 +241,7 @@ impl Remote {
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         ));
-        files::trace("WRITE private SSH control folder", &dir)?;
+        logging::trace(Group::Ssh, "WRITE private SSH control folder", &dir)?;
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
         let control = dir.join("s");
         let result = runtime.block_on(async {
@@ -301,13 +303,13 @@ impl Remote {
         let (child, sftp, home, bookmark_scope) = match result {
             Ok(connected) => connected,
             Err(error) => {
-                files::trace("REMOVE failed SSH control folder", &dir)?;
+                logging::trace(Group::Ssh, "REMOVE failed SSH control folder", &dir)?;
                 fs::remove_dir_all(&dir)?;
                 return Err(error)
                     .context("[VIMDIR-9] SFTP connection failed; check OpenSSH's messages");
             }
         };
-        files::trace(&format!("CONNECTED SFTP {host}"), &home)?;
+        logging::trace(Group::Ssh, &format!("CONNECTED SFTP {host}"), &home)?;
         Ok(Arc::new(Self {
             host: host.into(),
             bookmark_scope,
@@ -344,7 +346,11 @@ impl Remote {
     ) -> Result<Listing> {
         self.runtime.block_on(async {
             let path = files::logical_path(path)?;
-            files::trace(&format!("READ SFTP directory {}", self.host), &path)?;
+            logging::trace(
+                Group::Ssh,
+                &format!("READ SFTP directory {}", self.host),
+                &path,
+            )?;
             let mut directory = Box::pin(self.sftp.fs().open_dir(&path).await?.read_dir());
             let mut entries = Vec::new();
             let pattern = query.to_lowercase();
@@ -474,7 +480,7 @@ impl Remote {
                                 if transfer.direction == Direction::Upload {
                                     remote.require_absent(&target).await?;
                                 } else {
-                                    files::trace("READ copy destination preflight", &target)?;
+                                    logging::trace(Group::Ssh,"READ copy destination preflight", &target)?;
                                     match fs::symlink_metadata(&target) {
                                         Ok(_) => anyhow::bail!("Destination already exists: {}", target.display()),
                                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
@@ -544,7 +550,7 @@ impl Remote {
     }
 
     fn trace(&self, action: &str, path: &Path) -> Result<()> {
-        files::trace(&format!("{action} {}", self.host), path)
+        logging::trace(Group::Ssh, &format!("{action} {}", self.host), path)
     }
 
     async fn require_absent(&self, path: &Path) -> Result<()> {
@@ -587,7 +593,7 @@ impl Remote {
                 // The remote shell uses 127 when the optional file command is unavailable.
                 Ok((output.status.code() != Some(127)).then_some(output))
             });
-        crate::file_info::append(details, detection, &entry.path)
+        crate::file_info::append(Group::Ssh, details, detection, &entry.path)
     }
 
     async fn preview(&self, path: &Path, progress: &AtomicU64) -> Result<Prepared> {

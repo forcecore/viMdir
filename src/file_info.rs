@@ -1,5 +1,5 @@
 //! Optional file(1) descriptions with bounded output and execution time.
-use crate::files;
+use crate::logging::{self, Group};
 use anyhow::{Context, Result, ensure};
 use std::{
     io::ErrorKind,
@@ -61,6 +61,7 @@ pub async fn capture(command: &mut Command) -> Result<Option<Output>> {
 }
 
 pub fn append(
+    group: Group,
     mut details: String,
     detection: Result<Option<Output>>,
     path: &Path,
@@ -85,7 +86,8 @@ pub fn append(
     match description {
         Ok(Some(text)) => details.push_str(&text),
         Ok(None) => {
-            files::trace(
+            logging::trace(
+                group,
                 "SKIP optional file identification: file is unavailable",
                 path,
             )?;
@@ -93,7 +95,7 @@ pub fn append(
         }
         Err(error) => {
             let message = format!("[VIMDIR-14] {error:#}");
-            files::trace(&message, path)?;
+            logging::error(group, &message, path)?;
             details.push_str(&message);
         }
     }
@@ -101,13 +103,18 @@ pub fn append(
 }
 
 pub fn local(details: String, path: &Path) -> Result<String> {
-    files::trace("READ file identification", path)?;
+    logging::trace(Group::Files, "READ file identification", path)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let mut command = Command::new("file");
     command.args(["--brief", "--"]).arg(path);
-    append(details, runtime.block_on(capture(&mut command)), path)
+    append(
+        Group::Files,
+        details,
+        runtime.block_on(capture(&mut command)),
+        path,
+    )
 }
 
 #[cfg(test)]
@@ -124,6 +131,7 @@ mod tests {
             command.args(["-c", "printf known-description"]);
             let output = capture(&mut command).await?.unwrap();
             let details = append(
+                Group::Files,
                 "existing metadata".into(),
                 Ok(Some(output)),
                 Path::new("/fixture"),
@@ -135,7 +143,12 @@ mod tests {
                 command.args(["-c", script]);
                 let result = capture(&mut command).await;
                 assert!(result.is_err());
-                let details = append("existing metadata".into(), result, Path::new("/fixture"))?;
+                let details = append(
+                    Group::Files,
+                    "existing metadata".into(),
+                    result,
+                    Path::new("/fixture"),
+                )?;
                 assert!(details.contains("existing metadata"));
                 assert!(details.contains("[VIMDIR-14]"));
                 assert!(details.contains("exceeds"));
@@ -144,6 +157,7 @@ mod tests {
             let output = capture(&mut missing).await?;
             assert!(output.is_none());
             let details = append(
+                Group::Files,
                 "existing metadata".into(),
                 Ok(output),
                 Path::new("/fixture"),
@@ -153,6 +167,7 @@ mod tests {
             let mut command = Command::new("/bin/sh");
             command.args(["-c", "printf 'fixture failure' >&2; exit 23"]);
             let details = append(
+                Group::Files,
                 "existing metadata".into(),
                 capture(&mut command).await,
                 Path::new("/fixture"),

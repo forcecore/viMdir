@@ -1,19 +1,17 @@
+use crate::logging::{self, Group};
 use anyhow::{Context, Result, bail};
 use std::{
     ffi::CString,
     fs::{self, File, OpenOptions},
-    io::{ErrorKind, Write},
+    io::ErrorKind,
     os::unix::{
         ffi::OsStrExt,
-        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
+        fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink},
     },
     path::{Component, Path, PathBuf},
     process::Command,
-    sync::Mutex,
     time::SystemTime,
 };
-
-static LOG: Mutex<Option<File>> = Mutex::new(None);
 
 pub fn temp_dir() -> Result<PathBuf> {
     private_temp_dir(&std::env::temp_dir(), unsafe { libc::getuid() })
@@ -27,7 +25,7 @@ fn private_temp_dir(base: &Path, uid: u32) -> Result<PathBuf> {
         );
     }
     let directory = base.join(format!("vimdir-{uid}"));
-    trace("WRITE private temporary directory", &directory)?;
+    logging::trace(Group::App, "WRITE private temporary directory", &directory)?;
     match fs::DirBuilder::new().mode(0o700).create(&directory) {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
@@ -36,7 +34,11 @@ fn private_temp_dir(base: &Path, uid: u32) -> Result<PathBuf> {
                 .with_context(|| format!("Create temporary directory {}", directory.display()));
         }
     }
-    trace("READ private temporary directory metadata", &directory)?;
+    logging::trace(
+        Group::App,
+        "READ private temporary directory metadata",
+        &directory,
+    )?;
     let metadata = fs::symlink_metadata(&directory)?;
     if !metadata.is_dir() || metadata.uid() != uid || metadata.permissions().mode() & 0o777 != 0o700
     {
@@ -46,25 +48,6 @@ fn private_temp_dir(base: &Path, uid: u32) -> Result<PathBuf> {
         );
     }
     Ok(directory)
-}
-
-pub fn init_log() -> Result<PathBuf> {
-    let path = temp_dir()?.join(format!(
-        "vimdir-{}-{}-{}.log",
-        unsafe { libc::getuid() },
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)?
-            .as_nanos()
-    ));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?;
-    *LOG.lock().unwrap() = Some(file);
-    trace("WRITE log", &path)?;
-    Ok(path)
 }
 
 #[cfg(test)]
@@ -117,17 +100,6 @@ mod temporary_directory_tests {
         fs::remove_dir_all(fixture)?;
         result
     }
-}
-
-pub fn trace(action: &str, path: &Path) -> Result<()> {
-    if let Some(file) = LOG.lock().unwrap().as_mut() {
-        writeln!(
-            file,
-            "{} {action} {path:?}",
-            chrono::Local::now().format("%F %T")
-        )?;
-    }
-    Ok(())
 }
 
 #[derive(Clone)]
@@ -184,14 +156,14 @@ pub fn current_directory() -> Result<PathBuf> {
         return Ok(physical);
     };
     // PWD is advisory shell state. Trust its spelling only if it names our actual cwd.
-    trace("READ shell PWD", &pwd)?;
+    logging::trace(Group::Navigation, "READ shell PWD", &pwd)?;
     if pwd.is_absolute() {
         let logical = logical_path(&pwd)?;
         if fs::canonicalize(&logical).is_ok_and(|p| p == physical) {
             return Ok(logical);
         }
     }
-    trace("IGNORE stale shell PWD", &pwd)?;
+    logging::trace(Group::Navigation, "IGNORE stale shell PWD", &pwd)?;
     Ok(physical)
 }
 
@@ -203,7 +175,7 @@ pub fn list(
     query: &str,
     cancelled: impl Fn() -> bool,
 ) -> Result<Listing> {
-    trace("READ directory", path)?;
+    logging::trace(Group::Navigation, "READ directory", path)?;
     let logical = logical_path(path)?;
     let path = logical.as_path();
     let mut entries = Vec::new();
@@ -281,8 +253,8 @@ pub fn list(
 }
 
 pub fn copy(source: &Path, target: &Path) -> Result<()> {
-    trace("READ copy source", source)?;
-    trace("WRITE copy target", target)?;
+    logging::trace(Group::Files, "READ copy source", source)?;
+    logging::trace(Group::Files, "WRITE copy target", target)?;
     let meta = fs::symlink_metadata(source)?;
     if meta.is_symlink() {
         symlink(fs::read_link(source)?, target)?;
@@ -312,9 +284,9 @@ pub enum MoveOutcome {
     CrossFilesystem,
 }
 
-pub fn move_entry(source: &Path, target: &Path) -> Result<MoveOutcome> {
-    trace("MOVE source", source)?;
-    trace("WRITE move target", target)?;
+pub fn move_entry(source: &Path, target: &Path, group: Group) -> Result<MoveOutcome> {
+    logging::trace(group, "MOVE source", source)?;
+    logging::trace(group, "WRITE move target", target)?;
     let src = CString::new(source.as_os_str().as_bytes())?;
     let dst = CString::new(target.as_os_str().as_bytes())?;
     // Linux atomic no-replace rename: never overwrite even if a destination appears after validation.
@@ -337,8 +309,8 @@ pub fn move_entry(source: &Path, target: &Path) -> Result<MoveOutcome> {
     Err(error).context("Atomic move failed")
 }
 
-pub fn rename_entry(source: &Path, target: &Path) -> Result<()> {
-    match move_entry(source, target)? {
+pub fn rename_entry(source: &Path, target: &Path, group: Group) -> Result<()> {
+    match move_entry(source, target, group)? {
         MoveOutcome::Moved => Ok(()),
         MoveOutcome::CrossFilesystem => {
             bail!("Rename crosses filesystems; use Move to confirm a copy-then-remove operation")
@@ -350,13 +322,17 @@ pub fn crosses_filesystems(source: &Path, target: &Path) -> Result<bool> {
     let parent = target
         .parent()
         .context("Destination needs a parent directory")?;
-    trace("READ move source metadata", source)?;
-    trace("READ move destination directory metadata", parent)?;
+    logging::trace(Group::Files, "READ move source metadata", source)?;
+    logging::trace(
+        Group::Files,
+        "READ move destination directory metadata",
+        parent,
+    )?;
     Ok(fs::symlink_metadata(source)?.dev() != fs::metadata(parent)?.dev())
 }
 
 pub fn copy_then_remove(source: &Path, target: &Path) -> Result<()> {
-    trace("COPY-MOVE start", source)?;
+    logging::trace(Group::Files, "COPY-MOVE start", source)?;
     copy(source, target)
         .context("[VIMDIR-5] Cross-filesystem copy failed; source was not removed")?;
     sync_copied_entry(target)
@@ -364,21 +340,21 @@ pub fn copy_then_remove(source: &Path, target: &Path) -> Result<()> {
     let parent = target
         .parent()
         .context("Destination needs a parent directory")?;
-    trace("SYNC move destination directory", parent)?;
+    logging::trace(Group::Files, "SYNC move destination directory", parent)?;
     File::open(parent)
         .and_then(|file| file.sync_all())
         .context(
             "[VIMDIR-5] Could not synchronize destination directory; source was not removed",
         )?;
-    trace("COPY-MOVE copy complete", target)?;
+    logging::trace(Group::Files, "COPY-MOVE copy complete", target)?;
     remove(source)
         .context("[VIMDIR-5] Copy completed but source cleanup failed; inspect both locations")?;
-    trace("COPY-MOVE complete", target)?;
+    logging::trace(Group::Files, "COPY-MOVE complete", target)?;
     Ok(())
 }
 
 fn sync_copied_entry(path: &Path) -> Result<()> {
-    trace("SYNC copied entry", path)?;
+    logging::trace(Group::Files, "SYNC copied entry", path)?;
     let metadata = fs::symlink_metadata(path)?;
     if metadata.is_symlink() {
         return Ok(());
@@ -393,7 +369,7 @@ fn sync_copied_entry(path: &Path) -> Result<()> {
 }
 
 pub fn trash(path: &Path) -> Result<()> {
-    trace("TRASH via gio", path)?;
+    logging::trace(Group::Files, "TRASH via gio", path)?;
     let output = Command::new("gio")
         .arg("trash")
         .arg("--")
@@ -420,12 +396,12 @@ pub fn trash(path: &Path) -> Result<()> {
             return Err(err).context("[VIMDIR-3] Could not verify trashed source was removed");
         }
     }
-    trace("TRASHED via gio", path)?;
+    logging::trace(Group::Files, "TRASHED via gio", path)?;
     Ok(())
 }
 
 pub fn remove(path: &Path) -> Result<()> {
-    trace("DELETE", path)?;
+    logging::trace(Group::Files, "DELETE", path)?;
     if fs::symlink_metadata(path)?.is_dir() {
         fs::remove_dir_all(path)?;
     } else {
@@ -456,7 +432,7 @@ pub fn validate_target(source: &Path, target: &Path) -> Result<()> {
 }
 
 pub fn detail(entry: &Entry) -> Result<String> {
-    trace("READ metadata", &entry.path)?;
+    logging::trace(Group::Files, "READ metadata", &entry.path)?;
     let meta = fs::symlink_metadata(&entry.path)?;
     crate::file_info::local(
         format!(

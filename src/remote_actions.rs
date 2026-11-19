@@ -14,7 +14,8 @@ impl App {
                 .collect::<Vec<_>>()
                 .join("\n");
             prompt.error = format!("Connection failed:\n{causes}");
-            files::trace(
+            logging::error(
+                Group::Ssh,
                 &format!("[VIMDIR-9] Connection prompt: {error:#}"),
                 &self.cwd,
             )?;
@@ -22,7 +23,8 @@ impl App {
             return Ok(());
         }
         if let Err(error) = prompt.remember() {
-            files::trace(
+            logging::error(
+                Group::Ssh,
                 &format!("[VIMDIR-12] Save connection history: {error:#}"),
                 prompt.history_path(),
             )?;
@@ -83,11 +85,7 @@ impl App {
         execute!(io::stdout(), EnterAlternateScreen)?;
         terminal.clear()?;
         let (remote, path) = result?;
-        let mut browser = App::new(
-            remote.home.clone(),
-            self.log_path.clone(),
-            self.config.clone(),
-        );
+        let mut browser = App::new(remote.home.clone(), self.config.clone());
         browser.remote = Some(remote);
         browser.reader = Reader::remote();
         browser.columns = 1;

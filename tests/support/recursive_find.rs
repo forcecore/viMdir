@@ -741,6 +741,9 @@ fn recursive_find_labels_capped_results_and_reveals_hits_beyond_the_directory_ca
     fs::write(root.join("zz-special.hit"), b"beyond normal cap")?;
     let result = (|| -> Result<()> {
         let mut session = Session::launch("/bin/bash", &root, &root.join("cwd"))?;
+        // The footer can precede the asynchronous initial listing. Logging no
+        // longer adds startup writes that happened to hide this race.
+        wait_for_fresh_listing_ready(&mut session, 0)?;
         let start = session.output.len();
         session.terminal.write_all(b":fd *.hit\r")?;
         session.wait_for(start, b"Find LIMIT 5000")?;

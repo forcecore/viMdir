@@ -1,5 +1,6 @@
 //! Compression dialog state and safe publication of archives created by Ark.
 use crate::files;
+use crate::logging::{self, Group};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
@@ -90,7 +91,11 @@ impl Compression {
             "Enter an archive name without directory separators or control characters"
         );
         let destination = self.destination();
-        files::trace("READ compression destination", &destination)?;
+        logging::trace(
+            Group::Archives,
+            "READ compression destination",
+            &destination,
+        )?;
         match fs::symlink_metadata(&destination) {
             Ok(_) => bail!("Destination already exists: {}", destination.display()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(destination),
@@ -110,7 +115,11 @@ impl WorkArchive {
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         ));
-        files::trace("WRITE compression working folder", &directory)?;
+        logging::trace(
+            Group::Archives,
+            "WRITE compression working folder",
+            &directory,
+        )?;
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&directory)
@@ -126,22 +135,26 @@ impl WorkArchive {
     }
 
     pub fn publish(&self, destination: &Path) -> Result<()> {
-        files::trace("READ completed archive", &self.path)?;
+        logging::trace(Group::Archives, "READ completed archive", &self.path)?;
         let metadata = fs::symlink_metadata(&self.path)
             .with_context(|| format!("Ark did not create {}", self.path.display()))?;
         ensure!(
             metadata.is_file() && metadata.len() > 0,
             "Ark did not produce a nonempty regular archive file"
         );
-        files::trace("SYNC completed archive", &self.path)?;
+        logging::trace(Group::Archives, "SYNC completed archive", &self.path)?;
         fs::File::open(&self.path)?.sync_all()?;
         // The working folder is on the destination filesystem. Atomic no-replace
         // rename also protects a destination created while Ark was running.
-        files::rename_entry(&self.path, destination)
+        files::rename_entry(&self.path, destination, Group::Archives)
     }
 
     pub fn remove(&self) -> Result<()> {
-        files::trace("REMOVE compression working folder", &self.directory)?;
+        logging::trace(
+            Group::Archives,
+            "REMOVE compression working folder",
+            &self.directory,
+        )?;
         fs::remove_dir_all(&self.directory).with_context(|| {
             format!(
                 "Remove compression working folder {}",

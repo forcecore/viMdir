@@ -1,3 +1,4 @@
+use crate::logging::{self, Group};
 use crate::{
     bookmarks::{Dialog as BookmarkDialog, Purpose as BookmarkPurpose, Scope as BookmarkScope},
     compress::{Compression, FORMATS, Focus as CompressionFocus, WorkArchive},
@@ -261,7 +262,6 @@ pub struct App {
     pub status: String,
     pub modal: Option<Modal>,
     pub quit: bool,
-    pub log_path: PathBuf,
     config: Arc<Config>,
     pub limited: bool,
     pub search_results: bool,
@@ -277,7 +277,15 @@ pub struct App {
 }
 
 impl App {
-    fn new(cwd: PathBuf, log_path: PathBuf, config: Arc<Config>) -> Self {
+    fn operation_group(&self, local: Group) -> Group {
+        if self.remote.is_some() {
+            Group::Ssh
+        } else {
+            local
+        }
+    }
+
+    fn new(cwd: PathBuf, config: Arc<Config>) -> Self {
         Self {
             remote: None,
             peer: None,
@@ -297,7 +305,6 @@ impl App {
             status: "hjkl move · / search · : commands · ! shell · q exit".into(),
             modal: None,
             quit: false,
-            log_path,
             config,
             limited: false,
             search_results: false,
@@ -440,20 +447,28 @@ impl App {
                     self.status = "Remote operation complete".into();
                 }
                 Err(error) => {
-                    files::trace(
-                        &format!("[VIMDIR-10] Remote operation failed: {error:#}"),
-                        &self.cwd,
-                    )?;
                     if cancelled {
+                        logging::trace(
+                            Group::Ssh,
+                            "Remote operation cancelled; partial work may remain",
+                            &self.cwd,
+                        )?;
                         self.refresh()?;
                         if let Some(peer) = &mut self.peer {
                             peer.refresh()?;
                         }
-                        self.status =
-                            "Remote operation cancelled; partial work may remain (see log)".into();
+                        self.status = format!(
+                            "Remote operation cancelled; partial work may remain. {}",
+                            logging::error_notice()
+                        );
                     } else if error.downcast_ref::<preview::TooLarge>().is_some() {
                         self.preview_warning(&error)?;
                     } else {
+                        logging::error(
+                            Group::Ssh,
+                            &format!("[VIMDIR-10] Remote operation failed: {error:#}"),
+                            &self.cwd,
+                        )?;
                         self.refresh()?;
                         if let Some(peer) = &mut self.peer {
                             peer.refresh()?;
@@ -463,7 +478,7 @@ impl App {
                             .map(ToString::to_string)
                             .collect::<Vec<_>>()
                             .join("\n\n");
-                        self.view("Remote operation failed".into(), format!("[VIMDIR-10]\n\n{causes}\n\nPartial work may remain; sources are preserved on copy failures.\n\nLog: {}\n\nEsc to return", self.log_path.display()));
+                        self.view("Remote operation failed".into(), format!("[VIMDIR-10]\n\n{causes}\n\nPartial work may remain; sources are preserved on copy failures.\n\n{}\n\nEsc to return", logging::error_notice()));
                     }
                 }
             }
@@ -484,7 +499,11 @@ impl App {
             Ok(listing) => listing,
             Err(err) => {
                 self.status = format!("[VIMDIR-6] Read {} failed: {err:#}", load.path.display());
-                files::trace(&self.status, &load.path)?;
+                logging::error(
+                    self.operation_group(Group::Navigation),
+                    &self.status,
+                    &load.path,
+                )?;
                 return Ok(());
             }
         };
@@ -704,7 +723,7 @@ impl App {
                 if self.remote.is_some() {
                     return self.start_remote_job("Creating directory", Task::Mkdir(path));
                 }
-                files::trace("WRITE mkdir", &path)?;
+                logging::trace(Group::Files, "WRITE mkdir", &path)?;
                 fs::create_dir(&path)?;
             }
             Action::Select | Action::Deselect => {
@@ -806,11 +825,11 @@ impl App {
                     let result = if matches!(action, Action::Copy) {
                         files::copy(&src, &dst)
                     } else {
-                        files::rename_entry(&src, &dst)
+                        files::rename_entry(&src, &dst, Group::Files)
                     };
                     result.with_context(|| {
                         format!(
-                            "{} → {} (partial work may remain; see log)",
+                            "{} → {} (partial work may remain)",
                             src.display(),
                             dst.display()
                         )
@@ -837,7 +856,7 @@ impl App {
             files::validate_target(source, target)?;
         }
         for (index, (source, target)) in plan.iter().enumerate() {
-            let outcome = files::move_entry(source, target).with_context(|| {
+            let outcome = files::move_entry(source, target, Group::Files).with_context(|| {
                 format!(
                     "Move {} → {} (earlier entries may already have moved)",
                     source.display(),
@@ -863,7 +882,7 @@ impl App {
                     MoveAuthorization::CopyAndRemoveAllowed => {
                         files::copy_then_remove(source, target).with_context(|| {
                             format!(
-                                "Move {} → {} (partial work may remain; see log)",
+                                "Move {} → {} (partial work may remain)",
                                 source.display(),
                                 target.display()
                             )
@@ -961,11 +980,12 @@ impl App {
             }
             return self.start_remote_job("Downloading remote preview (gzip)", Task::Preview(path));
         }
-        self.view_file(terminal, &path)
+        self.view_file(terminal, &path, Group::Viewers)
     }
 
     fn preview_warning(&mut self, error: &anyhow::Error) -> Result<()> {
-        files::trace(
+        logging::trace(
+            Group::Ssh,
             &format!("[VIMDIR-11] Remote preview refused: {error:#}"),
             &self.cwd,
         )?;
@@ -983,7 +1003,7 @@ impl App {
             .ready_preview
             .take()
             .context("Remote preview missing")?;
-        let result = self.view_file(terminal, &prepared.path);
+        let result = self.view_file(terminal, &prepared.path, Group::Ssh);
         prepared.remove().with_context(|| match &result {
             Ok(()) => "Preview finished but temporary-file cleanup failed".into(),
             Err(error) => format!("Viewer failed: {error:#}; temporary-file cleanup also failed"),
@@ -991,8 +1011,8 @@ impl App {
         result
     }
 
-    fn view_file(&mut self, terminal: &mut Screen, path: &Path) -> Result<()> {
-        files::trace("READ external pager", path)?;
+    fn view_file(&mut self, terminal: &mut Screen, path: &Path, group: Group) -> Result<()> {
+        logging::trace(group, "READ external pager", path)?;
         if !fs::metadata(path)?.is_file() {
             bail!("Select a regular file to view");
         }
@@ -1017,7 +1037,7 @@ impl App {
             // less uses status 1 both for declining its binary-file question and
             // for read errors. Report the ambiguity; never claim it was cancelled.
             self.status = "less: file declined or could not be viewed (status 1)".into();
-            files::trace(&format!("[VIMDIR-7] {}", self.status), path)?;
+            logging::trace(group, &format!("[VIMDIR-7] {}", self.status), path)?;
             return Ok(());
         }
         bail!("{kind} {program:?} exited with {status}")
@@ -1029,7 +1049,7 @@ impl App {
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
         ));
-        files::trace("WRITE pager help", &path)?;
+        logging::trace(Group::App, "WRITE pager help", &path)?;
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1038,7 +1058,7 @@ impl App {
         let result = (|| -> Result<()> {
             file.write_all(ui::HELP.as_bytes())?;
             drop(file);
-            files::trace("READ pager help", &path)?;
+            logging::trace(Group::App, "READ pager help", &path)?;
             let mut command = pager_command(&path)?;
             let program = command.get_program().to_os_string();
             let intro = Path::new(&program)
@@ -1055,7 +1075,7 @@ impl App {
             );
             Ok(())
         })();
-        files::trace("REMOVE pager help", &path)?;
+        logging::trace(Group::App, "REMOVE pager help", &path)?;
         fs::remove_file(&path).with_context(|| match &result {
             Ok(()) => format!("Remove temporary help file {}", path.display()),
             Err(error) => format!(
@@ -1080,11 +1100,11 @@ impl App {
     }
 
     fn extract_archives(&mut self, terminal: &mut Screen, paths: Vec<PathBuf>) -> Result<()> {
-        files::trace("EXTRACT approved", &self.cwd)?;
+        logging::trace(Group::Archives, "EXTRACT approved", &self.cwd)?;
         for path in &paths {
-            files::trace("READ extraction archive", path)?;
+            logging::trace(Group::Archives, "READ extraction archive", path)?;
         }
-        files::trace("WRITE extraction destination", &self.cwd)?;
+        logging::trace(Group::Archives, "WRITE extraction destination", &self.cwd)?;
         let mut command = Command::new("ark");
         command
             .args(["--batch", "--autodestination", "--autosubfolder"])
@@ -1128,7 +1148,7 @@ impl App {
                     .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
             {
                 let message = "[VIMDIR-8] Install ark to use archive extraction or compression.";
-                files::trace(message, &self.cwd)?;
+                logging::error(Group::Archives, message, &self.cwd)?;
                 self.view("Ark required".into(), format!("{message}\n\nThe ark executable must be available on PATH.\n\n{error:#}\n\nEsc to return"));
                 Ok(None)
             }
@@ -1146,9 +1166,9 @@ impl App {
         let result = (|| -> Result<bool> {
             let mut command = Command::new("ark");
             command.arg("--add-to").arg(&work.path);
-            files::trace("WRITE archive", &work.path)?;
+            logging::trace(Group::Archives, "WRITE archive", &work.path)?;
             for path in &dialog.targets {
-                files::trace("READ compression input", path)?;
+                logging::trace(Group::Archives, "READ compression input", path)?;
                 // Preserve paths relative to the browser/search root inside archives.
                 let name = path
                     .strip_prefix(&dialog.directory)
@@ -1188,7 +1208,12 @@ impl App {
         // Vimdir macros are literal replacements, not a shell syntax parser.
         // Paths still travel separately as positional arguments, never as code.
         let text = text.replace("$@", "\"$@\"").replace("$1", "\"$1\"");
-        let handoff = self.log_path.with_extension("shell-cwd");
+        let handoff = files::temp_dir()?.join(format!(
+            "vimdir-shell-{}-{}.shell-cwd",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        logging::trace(Group::App, "WRITE shell cwd handoff", &handoff)?;
         let file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1238,9 +1263,12 @@ eval "$vimdir_shell_command""#;
             // The script restores OLDPWD and makes its `cd -` use that value.
             command.env("VIMDIR_PREVIOUS_CWD", previous);
         }
+        logging::trace(Group::App, "RUN shell command in", &self.cwd)?;
         let execution = self.external(terminal, &mut command);
+        logging::trace(Group::App, "READ shell cwd handoff", &handoff)?;
         let destination = fs::read(&handoff);
         // Clean up even if launching the shell or reading the handoff failed.
+        logging::trace(Group::App, "REMOVE shell cwd handoff", &handoff)?;
         fs::remove_file(&handoff)?;
         let mut destination = destination?;
         if destination.is_empty() {
@@ -1274,7 +1302,6 @@ eval "$vimdir_shell_command""#;
         return_to: ReturnToBrowser,
     ) -> Result<ExitStatus> {
         let local_directory = self.local_cwd().to_path_buf();
-        files::trace("RUN external command in", &local_directory)?;
         disable_raw_mode()?;
         execute!(io::stdout(), LeaveAlternateScreen)?;
         let result = (|| {
@@ -1457,7 +1484,7 @@ eval "$vimdir_shell_command""#;
             }
             Err(err) => {
                 input.error = format!("[VIMDIR-2] {err:#}");
-                files::trace(&input.error, &self.cwd)?;
+                logging::error(self.operation_group(Group::Files), &input.error, &self.cwd)?;
                 self.modal = Some(Modal::Input(input));
             }
         }
@@ -1466,7 +1493,7 @@ eval "$vimdir_shell_command""#;
 
     fn open_destination_browser(&mut self, mut input: InputDialog) -> Result<()> {
         let result = self.destination_start(&input.text).and_then(|path| {
-            let mut browser = Self::new(path, self.log_path.clone(), self.config.clone());
+            let mut browser = Self::new(path, self.config.clone());
             browser.hidden = self.hidden;
             browser.sort = self.sort;
             browser.reverse = self.reverse;
@@ -1491,7 +1518,7 @@ eval "$vimdir_shell_command""#;
             }
             Err(err) => {
                 input.error = format!("[VIMDIR-4] {err:#}");
-                files::trace(&input.error, &self.cwd)?;
+                logging::error(self.operation_group(Group::Files), &input.error, &self.cwd)?;
                 self.modal = Some(Modal::Input(input));
             }
         }
@@ -1582,7 +1609,7 @@ eval "$vimdir_shell_command""#;
                 if self.remote.is_some() {
                     return self.start_remote_job("Creating remote directory", Task::Mkdir(path));
                 }
-                files::trace("WRITE mkdir", &path)?;
+                logging::trace(Group::Files, "WRITE mkdir", &path)?;
                 fs::create_dir(&path)?;
                 self.refresh()?;
                 self.status = format!("Created directory: {}", path.display());
@@ -1763,7 +1790,7 @@ eval "$vimdir_shell_command""#;
                                 Ok(letter) => dialog.error = format!("Bookmark {letter} deleted"),
                                 Err(error) => {
                                     dialog.error = format!("[VIMDIR-13] {error:#}");
-                                    files::trace(&dialog.error, &self.cwd)?;
+                                    logging::error(Group::Bookmarks, &dialog.error, &self.cwd)?;
                                 }
                             }
                             None
@@ -1803,7 +1830,7 @@ eval "$vimdir_shell_command""#;
                             Ok(()) => return Ok(()),
                             Err(error) => {
                                 dialog.error = format!("[VIMDIR-13] {error:#}");
-                                files::trace(&dialog.error, &self.cwd)?;
+                                logging::error(Group::Bookmarks, &dialog.error, &self.cwd)?;
                             }
                         }
                     }
@@ -1888,7 +1915,8 @@ eval "$vimdir_shell_command""#;
                                     SyncRun::Apply
                                 },
                             )?;
-                            files::trace(
+                            logging::trace(
+                                Group::Ssh,
                                 &format!(
                                     "{} rsync {}",
                                     if preview { "PREVIEW" } else { "WRITE" },
@@ -1896,7 +1924,11 @@ eval "$vimdir_shell_command""#;
                                 ),
                                 &dialog.remote,
                             )?;
-                            files::trace("READ/WRITE rsync local directory", &dialog.local)?;
+                            logging::trace(
+                                Group::Ssh,
+                                "READ/WRITE rsync local directory",
+                                &dialog.local,
+                            )?;
                             let status = self
                                 .run_external(
                                     terminal,
@@ -2013,7 +2045,7 @@ eval "$vimdir_shell_command""#;
                     match key.code {
                         K::Enter if confirm => return self.extract_archives(terminal, targets),
                         K::Enter | K::Esc => {
-                            files::trace("EXTRACT cancelled", &self.cwd)?;
+                            logging::trace(Group::Archives, "EXTRACT cancelled", &self.cwd)?;
                             self.status = "Extraction cancelled".into();
                             return Ok(());
                         }
@@ -2033,13 +2065,14 @@ eval "$vimdir_shell_command""#;
                 } => {
                     match key.code {
                         K::Esc => {
-                            files::trace("CROSS-FS move cancelled", &self.cwd)?;
+                            logging::trace(Group::Files, "CROSS-FS move cancelled", &self.cwd)?;
                             self.modal = Some(Modal::Input(input));
                             return Ok(());
                         }
                         K::Enter => {
                             if confirm {
-                                files::trace(
+                                logging::trace(
+                                    Group::Files,
                                     &format!("CROSS-FS move approved: {} entries", plan.len()),
                                     &self.cwd,
                                 )?;
@@ -2049,7 +2082,7 @@ eval "$vimdir_shell_command""#;
                                     MoveAuthorization::CopyAndRemoveAllowed,
                                 );
                             }
-                            files::trace("CROSS-FS move cancelled", &self.cwd)?;
+                            logging::trace(Group::Files, "CROSS-FS move cancelled", &self.cwd)?;
                             self.modal = Some(Modal::Input(input));
                             return Ok(());
                         }
@@ -2086,7 +2119,7 @@ eval "$vimdir_shell_command""#;
                         Err(err) => picker.browser.status = format!("[VIMDIR-4] {err:#}"),
                     }
                     if picker.browser.status.starts_with("[VIMDIR-4]") {
-                        files::trace(&picker.browser.status, &picker.browser.cwd)?;
+                        logging::error(Group::Files, &picker.browser.status, &picker.browser.cwd)?;
                     }
                     self.modal = Some(Modal::DirectoryPicker(picker));
                 }
@@ -2211,7 +2244,11 @@ eval "$vimdir_shell_command""#;
                         Err(err) => tree.message = format!("[VIMDIR-2] {err:#}"),
                     }
                     if tree.message.starts_with("[VIMDIR-2]") {
-                        files::trace(&tree.message, &tree.nodes[tree.cursor].path)?;
+                        logging::error(
+                            Group::Navigation,
+                            &tree.message,
+                            &tree.nodes[tree.cursor].path,
+                        )?;
                     }
                     self.modal = Some(Modal::Tree { tree, purpose });
                 }
@@ -2504,7 +2541,7 @@ eval "$vimdir_shell_command""#;
                 if let Some(entry) = self.entries.get(self.cursor).filter(|e| !e.directory) {
                     let editor = std::env::var_os("EDITOR").unwrap_or_else(|| "vi".into());
                     let path = entry.path.clone();
-                    files::trace("WRITE external editor", &path)?;
+                    logging::trace(Group::Viewers, "WRITE external editor", &path)?;
                     self.external(terminal, Command::new(editor).arg(path))?;
                 }
             }
@@ -2554,7 +2591,7 @@ eval "$vimdir_shell_command""#;
     }
 
     fn suspend(&self, terminal: &mut Screen) -> Result<()> {
-        files::trace("SUSPEND terminal job", &self.cwd)?;
+        logging::trace(Group::App, "SUSPEND terminal job", &self.cwd)?;
         disable_raw_mode()?;
         terminal.show_cursor()?;
         execute!(io::stdout(), LeaveAlternateScreen)?;
@@ -2569,7 +2606,7 @@ eval "$vimdir_shell_command""#;
         execute!(io::stdout(), EnterAlternateScreen)?;
         terminal.clear()?;
         stopped.context("Could not suspend terminal job")?;
-        files::trace("RESUME terminal job", &self.cwd)?;
+        logging::trace(Group::App, "RESUME terminal job", &self.cwd)?;
         Ok(())
     }
 
@@ -2809,15 +2846,17 @@ pub fn run() -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         bail!("vimdir requires an interactive terminal");
     }
-    let log_path = files::init_log()?;
-    eprintln!("vimdir log: {}", log_path.display());
+    let config = Arc::new(Config::load()?);
+    logging::init(config.logging)?;
+    if let Some(path) = &config.path {
+        logging::trace(Group::App, "READ configuration", path)?;
+    }
     let cwd = match start {
         Some(path) if path.is_absolute() => path,
         Some(path) => files::current_directory()?.join(path),
         None => files::current_directory()?,
     };
-    let config = Arc::new(Config::load()?);
-    let mut app = App::new(cwd, log_path.clone(), config);
+    let mut app = App::new(cwd, config);
     app.refresh()?;
     enable_raw_mode()?;
     let guard = TerminalGuard;
@@ -2842,7 +2881,7 @@ pub fn run() -> Result<()> {
             continue;
         };
         app.status = format!("[VIMDIR-1] Operation failed: {err:#}");
-        files::trace(&app.status, &app.cwd)?;
+        logging::error(app.operation_group(Group::App), &app.status, &app.cwd)?;
         let mut causes = err
             .chain()
             .map(ToString::to_string)
@@ -2856,15 +2895,15 @@ pub fn run() -> Result<()> {
         app.view(
             "Operation failed".into(),
             format!(
-                "[VIMDIR-1] Operation failed\n\n{causes}\n\nLog: {}\n\nEsc to return",
-                app.log_path.display()
+                "[VIMDIR-1] Operation failed\n\n{causes}\n\n{}\n\nEsc to return",
+                logging::error_notice()
             ),
         );
     }
 
     drop(guard);
     if let Some(path) = cwd_file {
-        files::trace("WRITE cwd handoff", &path)?;
+        logging::trace(Group::App, "WRITE cwd handoff", &path)?;
         let mut file = fs::OpenOptions::new()
             .write(true)
             .truncate(true)
@@ -2874,6 +2913,5 @@ pub fn run() -> Result<()> {
         file.write_all(app.local_cwd().as_os_str().as_bytes())?;
         file.write_all(b"\0")?;
     }
-    eprintln!("vimdir log: {}", log_path.display());
     Ok(())
 }
