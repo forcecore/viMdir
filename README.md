@@ -15,7 +15,53 @@ explicit colors in that variable take precedence over terminal defaults.
 The cursor uses reverse video; marked entries retain their file colors with a
 `*` indicator and bold text. Dialog, menu, and status-bar palettes are unchanged.
 
-## Run — and return your shell to the directory you browsed
+## Install a release
+
+Extract the Linux archive for your platform into `~/.local`:
+
+```sh
+mkdir -p "$HOME/.local"
+tar -xzf /path/to/vimdir-RELEASE.tar.gz -C "$HOME/.local"
+```
+
+Add these lines to `~/.bashrc` or `~/.zshrc`, then open a new shell:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+source "$HOME/.local/share/vimdir/vimdir.sh"
+```
+
+The README, license, and `config.example.yaml` are in `~/.local/share/vimdir/`.
+To customize the viewer configuration, copy the example to
+`${XDG_CONFIG_HOME:-$HOME/.config}/vimdir/config.yaml` and edit it.
+See the external programs below for optional features.
+
+### Example: install under `~/opt/vimdir`
+
+Extract the archive into the custom prefix:
+
+```sh
+mkdir -p "$HOME/opt/vimdir"
+tar -xzf /path/to/vimdir-RELEASE.tar.gz -C "$HOME/opt/vimdir"
+```
+
+Add these lines to `~/.bashrc` or `~/.zshrc` for this install:
+
+```sh
+export PATH="$HOME/opt/vimdir/bin:$PATH"
+source "$HOME/opt/vimdir/share/vimdir/vimdir.sh"
+```
+
+### Build a release archive
+
+To build a release archive from the source checkout, run `./scripts/release.sh`.
+It builds for the current Linux Rust host and writes the archive to `target/dist/`.
+Pass an output directory to write elsewhere. Releases use the local date
+(`YYYY.mm.dd`). For the same target and output directory, additional releases
+on that date append `-rev2`, `-rev3`, and so on to the version. Keep earlier
+archives in that directory so the script can pick the next available revision.
+
+## Run from source — and return your shell to the directory you browsed
 
 ```sh
 cargo build --release --locked

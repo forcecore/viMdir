@@ -29,6 +29,25 @@ Vimdir is a Rust 2024 Linux terminal file manager using Crossterm/Ratatui.
 - `cargo clippy --locked --all-targets -- -D warnings`: lint all targets.
 - `cargo test --locked -- --test-threads=1`: run unit/PTY tests without concurrent per-user temporary-fixture removal races.
 
+## Vimdir releases
+
+Run `./scripts/release.sh` from the source checkout. The script builds the locked
+release binary for the current Linux Rust host and writes
+`target/dist/vimdir-<version>-<rust-target>.tar.gz`. Pass an output directory as
+the first argument to write elsewhere.
+
+The version starts with the build machine's local date (`YYYY.mm.dd`). For the
+same target, keep earlier archives in the output directory so subsequent builds
+that day get `-rev2`, `-rev3`, and so on. The script preserves existing archives.
+
+The archive contains `bin/vimdir` and
+`share/vimdir/{vimdir.sh,README.md,config.example.yaml,LICENSE}`, relative to the
+install prefix. The default install location is `~/.local`. For another prefix,
+such as `~/opt/vimdir`, add that prefix's `bin/` to `PATH` and source its
+`share/vimdir/vimdir.sh`. To smoke-test a release, do this from a temporary
+extraction directory and run `vimdir --help` in Bash and Zsh. See the
+[README](README.md#install-a-release) for shell startup setup.
+
 ## Coding Style & Naming Conventions
 
 Use four-space indentation and `rustfmt.toml`. Use `snake_case` functions/modules, `PascalCase` types, and `SCREAMING_SNAKE_CASE` constants. Prefer early returns, focused modules, and contextual errors. Preserve logical paths, modal keys, bounded listings, and destructive-action confirmations. Log filesystem paths through `files::trace`.
