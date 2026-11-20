@@ -627,7 +627,10 @@ impl App {
             Action::Mkdir => ("Create directory", String::new()),
             Action::Goto => ("Change directory", self.cwd.display().to_string() + "/"),
             Action::Shell => ("! Shell command in current directory", String::new()),
-            Action::Command => (": vimdir command (cd, mkdir, fd, q)", String::new()),
+            Action::Command => (
+                ": vimdir command (cd, mkdir, fd, ssh, rsync, q)",
+                String::new(),
+            ),
             Action::Select => ("Select wildcard (* and ?)", "*".into()),
             Action::Deselect => ("Deselect wildcard (* and ?)", "*".into()),
         };
@@ -1570,6 +1573,18 @@ eval "$vimdir_shell_command""#;
         if self.find_scanning() && name != "fd" && name != "q" {
             bail!("Find is scanning; press Esc to stop before file actions");
         }
+        if name == "rsync" {
+            if !argument.is_empty() {
+                bail!(":rsync does not accept arguments; highlight a directory in each pane");
+            }
+            if self.peer.is_none() {
+                bail!(":rsync requires an active SSH/SFTP connection");
+            }
+            if self.busy() {
+                bail!("Wait for both directories to finish loading");
+            }
+            return self.confirm_sync();
+        }
         if name == "ssh" {
             if self.peer.is_some() {
                 bail!("Already connected; press s to disconnect before :ssh");
@@ -1620,7 +1635,9 @@ eval "$vimdir_shell_command""#;
                 Ok(())
             }
             "q" => bail!(":q does not accept arguments"),
-            _ => bail!("Unknown vimdir command :{name}; supported commands: cd, mkdir, fd, ssh, q"),
+            _ => bail!(
+                "Unknown vimdir command :{name}; supported commands: cd, mkdir, fd, ssh, rsync, q"
+            ),
         }
     }
 

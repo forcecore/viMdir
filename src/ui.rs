@@ -61,7 +61,7 @@ FILES AND COMMANDS
   F10                 MCD tree
   F12                 Command menu for the active local or remote pane
   !                   Run shell command; final cwd returns to vimdir
-  :                   vimdir commands: cd [PATH], mkdir NAME, fd GLOB, ssh DEST, q
+  :                   vimdir commands: cd [PATH], mkdir NAME, fd GLOB, ssh DEST, rsync, q
   q / :q              Close remote if connected; otherwise exit to shell*
   Ctrl+Q / Alt+X      Exit vimdir to the local directory*
   Ctrl+Z              Suspend; use shell fg to resume
@@ -218,7 +218,7 @@ SFTP
   F9 in remote Move   Browse an existing remote destination; bookmarks supported
   F12                 List commands available on the active pane
   D                   Confirm permanent removal; remote trash is unavailable
-  R                   Highlight a folder on both sides, then sync contents
+  R / :rsync          Open the sync dialog for the highlighted folder in each pane
   Rsync defaults      -a -u -z on; --delete-delay off; Cancel selected
   Rsync dialog        Up/Down or Tab: field; Space/Left/Right: toggle
   Preview             rsync dry run; Enter returns to the unchanged dialog

@@ -182,7 +182,7 @@ impl Command {
                     "s"
                 },
             ),
-            Self::Sync => ("Synchronize directories (rsync)", "R"),
+            Self::Sync => ("Synchronize directories (rsync)", "R / :rsync"),
             Self::SwitchPane => ("Switch pane", "Tab"),
             Self::Compress => ("Compress with Ark", "C"),
             Self::Extract => ("Extract archives with Ark", "x"),

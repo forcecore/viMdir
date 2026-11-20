@@ -129,7 +129,7 @@ are invoked at runtime for the corresponding actions:
 | `C` Compress | `ark`, with support for the selected archive format |
 | `s` SFTP | `ssh` locally; an SSH server with SFTP on the remote host |
 | Remote F3 / Enter preview | `gzip` locally and remotely, remote shell access over SSH, and the usual viewer/pager locally |
-| `R` Directory sync | `rsync` locally and remotely, plus remote shell access over SSH |
+| `R` / `:rsync` directory sync | `rsync` locally and remotely, plus remote shell access over SSH |
 | Shell commands | `$SHELL`, or `/bin/sh` when unset |
 
 Install `less` (typically the `less` package) for default file viewing, or install
@@ -274,7 +274,7 @@ in the archive dialog it appears only when the name field is focused.
 | Ctrl+Z | Suspend; `fg` resumes in the shell |
 | `s` | Connect/disconnect SFTP in Normal mode |
 | Tab in SFTP mode | Switch Local/Remote focus |
-| `R` in SFTP mode | Synchronize the highlighted directories with rsync |
+| `R` / `:rsync` in SFTP mode | Open the sync dialog for the highlighted directories |
 | Esc | Normal: clear all marks and search; Visual: finish range and keep marks |
 
 Search mode edits the query with Backspace or Ctrl+U. Enter accepts it and
@@ -344,6 +344,7 @@ F10/MCD remains local-only.
 :mkdir NAME    create one directory
 :fd GLOB       recursively find files/folders under the current directory
 :ssh DEST [DIR] connect to an SSH alias or user@host, optionally in a remote folder
+:rsync         open the sync dialog for the highlighted directory in each pane (SFTP)
 :q             close remote with confirmation, or quit to shell when local only
 ```
 
@@ -547,7 +548,8 @@ their wait/foreground option: a detached viewer may otherwise lose its temporary
 file. This is a read-only snapshot; viewer edits are never uploaded. Preview
 preserves the pane, cursor, selections, and local shell directory.
 
-**Directory sync (`R`):** highlight a directory in each pane. The dialog captures
+**Directory sync (`R` or `:rsync`):** highlight a directory in each pane. Type
+`:rsync` without arguments or press `R` to open the same dialog. It captures
 those two paths and defaults to copying contents from the focused side to the
 other side. Directory names may differ; no extra containing folder is added.
 Marks, search, hidden-file settings, and the display cap do not limit the contents
