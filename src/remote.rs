@@ -8,7 +8,7 @@ use futures_util::{StreamExt, future::BoxFuture};
 use openssh_sftp_client::{Sftp, SftpOptions};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
         fs::{DirBuilderExt, symlink},
@@ -26,6 +26,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     process::Child,
     runtime::Runtime,
+    sync::oneshot,
 };
 
 pub struct Remote {
@@ -43,6 +44,39 @@ pub struct Transfer {
     pub destination: PathBuf,
     pub direction: Direction,
     pub confirm: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum OverwriteChoice {
+    Yes,
+    No,
+    All,
+    None,
+}
+
+impl OverwriteChoice {
+    pub const OPTIONS: [(Self, &str); 4] = [
+        (Self::Yes, "Yes"),
+        (Self::No, "No"),
+        (Self::All, "All"),
+        (Self::None, "None"),
+    ];
+}
+
+pub struct Overwrite {
+    pub target: PathBuf,
+    pub cursor: usize,
+    pub reply: oneshot::Sender<OverwriteChoice>,
+}
+
+struct StagedCopy {
+    directory: PathBuf,
+    direction: Direction,
+}
+
+enum Endpoint {
+    Local,
+    Remote,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -82,6 +116,7 @@ pub enum Task {
 
 pub enum Progress {
     Item(PathBuf),
+    Overwrite(Overwrite),
     Done(Result<Outcome>),
 }
 
@@ -112,6 +147,16 @@ impl Reporter {
         );
         let _ = self.sender.try_send(Progress::Item(path)); // Progress may coalesce; completion is delivered reliably.
         Ok(())
+    }
+
+    async fn overwrite(&self, target: &Path) -> Result<OverwriteChoice> {
+        let (reply, decision) = oneshot::channel();
+        self.sender.send(Progress::Overwrite(Overwrite {
+            target: target.into(),
+            cursor: 1,
+            reply,
+        }))?;
+        decision.await.context("Overwrite prompt cancelled")
     }
 }
 
@@ -463,81 +508,74 @@ impl Remote {
         };
         std::thread::Builder::new().name("sftp-operation".into()).spawn(move || {
             let result = remote.runtime.block_on(async {
-                let operation = async {
-                    match task {
-                        Task::Information(entry) => {
-                            reporter.item(entry.path.clone())?;
-                            return remote.information(&entry).await.map(Outcome::Information);
-                        }
-                        Task::Preview(path) => {
-                            reporter.item(path.clone())?;
-                            return remote.preview(&path, &reporter.bytes).await.map(Outcome::Preview);
-                        }
-                        Task::Copy(transfer) => {
-                            crate::find::validate_names(&transfer.paths)?;
-                            for path in &transfer.paths {
-                                let target = transfer.destination.join(path.file_name().context("Missing source filename")?);
-                                if transfer.direction == Direction::Upload {
-                                    remote.require_absent(&target).await?;
-                                } else {
-                                    logging::trace(Group::Ssh,"READ copy destination preflight", &target)?;
-                                    match fs::symlink_metadata(&target) {
-                                        Ok(_) => anyhow::bail!("Destination already exists: {}", target.display()),
-                                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-                                        Err(error) => return Err(error.into()),
-                                    }
+                let mut staging = None;
+                let result = async {
+                    let operation = async {
+                        match task {
+                            Task::Information(entry) => {
+                                reporter.item(entry.path.clone())?;
+                                return remote.information(&entry).await.map(Outcome::Information);
+                            }
+                            Task::Preview(path) => {
+                                reporter.item(path.clone())?;
+                                return remote.preview(&path, &reporter.bytes).await.map(Outcome::Preview);
+                            }
+                            Task::Copy(transfer) => {
+                                remote.copy_transfer(transfer, &reporter, &mut staging).await?;
+                            }
+                            Task::Mkdir(path) => { remote.trace("WRITE SFTP mkdir", &path)?; remote.sftp.fs().create_dir(path).await?; }
+                            Task::Rename(plan) => {
+                                for (source, target) in plan {
+                                    remote.trace("RENAME SFTP source", &source)?;
+                                    remote.trace("WRITE SFTP rename destination", &target)?;
+                                    remote.rename_no_replace(&source, &target).await?;
                                 }
                             }
-                            for path in transfer.paths {
-                                let destination = transfer.destination.join(path.file_name().context("Missing source filename")?);
-                                remote.copy_one(&path, &destination, transfer.direction, &reporter, 0).await?;
+                            Task::Move { paths, destination } => {
+                                let destination = files::logical_path(&destination)?;
+                                let into_dir = match remote.sftp.fs().metadata(&destination).await {
+                                    Ok(meta) => meta.file_type().is_some_and(|kind| kind.is_dir()),
+                                    Err(openssh_sftp_client::Error::SftpError(openssh_sftp_client::error::SftpErrorKind::NoSuchFile, _)) => false,
+                                    Err(error) => return Err(error.into()),
+                                };
+                                ensure!(paths.len() == 1 || into_dir, "Multiple entries need an existing destination directory");
+                                crate::find::validate_names(&paths)?;
+                                for source in &paths {
+                                    let target = if into_dir { destination.join(source.file_name().context("Missing source name")?) } else { destination.clone() };
+                                    ensure!(!target.starts_with(source), "Move destination is inside source: {}", source.display());
+                                    remote.require_absent(&target).await?;
+                                }
+                                for source in paths {
+                                    let target = if into_dir { destination.join(source.file_name().context("Missing source name")?) } else { destination.clone() };
+                                    remote.trace("MOVE SFTP source", &source)?;
+                                    remote.trace("WRITE SFTP move destination", &target)?;
+                                    remote.rename_no_replace(&source, &target).await?;
+                                }
+                            }
+                            Task::Delete(paths) => {
+                                for path in paths { remote.remove_one(&path, &reporter, 0).await?; }
                             }
                         }
-                        Task::Mkdir(path) => { remote.trace("WRITE SFTP mkdir", &path)?; remote.sftp.fs().create_dir(path).await?; }
-                        Task::Rename(plan) => {
-                            for (source, target) in plan {
-                                remote.trace("RENAME SFTP source", &source)?;
-                                remote.trace("WRITE SFTP rename destination", &target)?;
-                                remote.rename_no_replace(&source, &target).await?;
+                        Ok::<_, anyhow::Error>(Outcome::Changed)
+                    };
+                    tokio::pin!(operation);
+                    loop {
+                        ensure!(!signal.load(Ordering::Relaxed), "Operation cancelled; partial work may remain");
+                        tokio::select! {
+                            result = &mut operation => return result,
+                            _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                                ensure!(!signal.load(Ordering::Relaxed), "Operation cancelled; partial destination work may remain");
                             }
-                        }
-                        Task::Move { paths, destination } => {
-                            let destination = files::logical_path(&destination)?;
-                            let into_dir = match remote.sftp.fs().metadata(&destination).await {
-                                Ok(meta) => meta.file_type().is_some_and(|kind| kind.is_dir()),
-                                Err(openssh_sftp_client::Error::SftpError(openssh_sftp_client::error::SftpErrorKind::NoSuchFile, _)) => false,
-                                Err(error) => return Err(error.into()),
-                            };
-                            ensure!(paths.len() == 1 || into_dir, "Multiple entries need an existing destination directory");
-                            crate::find::validate_names(&paths)?;
-                            for source in &paths {
-                                let target = if into_dir { destination.join(source.file_name().context("Missing source name")?) } else { destination.clone() };
-                                ensure!(!target.starts_with(source), "Move destination is inside source: {}", source.display());
-                                remote.require_absent(&target).await?;
-                            }
-                            for source in paths {
-                                let target = if into_dir { destination.join(source.file_name().context("Missing source name")?) } else { destination.clone() };
-                                remote.trace("MOVE SFTP source", &source)?;
-                                remote.trace("WRITE SFTP move destination", &target)?;
-                                remote.rename_no_replace(&source, &target).await?;
-                            }
-                        }
-                        Task::Delete(paths) => {
-                            for path in paths { remote.remove_one(&path, &reporter, 0).await?; }
                         }
                     }
-                    Ok::<_, anyhow::Error>(Outcome::Changed)
-                };
-                tokio::pin!(operation);
-                loop {
-                    ensure!(!signal.load(Ordering::Relaxed), "Operation cancelled; partial work may remain");
-                    tokio::select! {
-                        result = &mut operation => return result,
-                        _ = tokio::time::sleep(Duration::from_millis(50)) => {
-                            ensure!(!signal.load(Ordering::Relaxed), "Operation cancelled; partial destination work may remain");
-                        }
+                }.await;
+                if let Some(staged) = staging {
+                    let cleanup = tokio::time::timeout(Duration::from_secs(5), remote.remove_staging(&staged)).await;
+                    if let Err(error) = cleanup.context("Copy staging cleanup timed out").and_then(|result| result) {
+                        logging::error(Group::Ssh, &format!("[VIMDIR-10] Copy staging cleanup failed: {error:#}"), &staged.directory)?;
                     }
                 }
+                result
             });
             let _ = tx.send(Progress::Done(result)); // Closing the browser is the concrete recovery path.
         })?;
@@ -620,6 +658,160 @@ impl Remote {
         preview::download(&mut command, path, progress).await
     }
 
+    async fn copy_transfer(
+        &self,
+        transfer: Transfer,
+        progress: &Reporter,
+        staging: &mut Option<StagedCopy>,
+    ) -> Result<()> {
+        crate::find::validate_names(&transfer.paths)?;
+        let direction = transfer.direction;
+        let upload = direction == Direction::Upload;
+        let (source_endpoint, target_endpoint) = match direction {
+            Direction::Upload => (Endpoint::Local, Endpoint::Remote),
+            Direction::Download => (Endpoint::Remote, Endpoint::Local),
+        };
+        let mut overwrite_remaining = None;
+        for source in transfer.paths {
+            let target = transfer
+                .destination
+                .join(source.file_name().context("Missing source filename")?);
+            let Some(target_is_file) = self.is_regular_file(&target, &target_endpoint).await?
+            else {
+                self.copy_one(&source, &target, direction, progress, 0)
+                    .await?;
+                continue;
+            };
+            ensure!(
+                target_is_file
+                    && self.is_regular_file(&source, &source_endpoint).await? == Some(true),
+                "Destination already exists: {}. Only regular files can be overwritten",
+                target.display()
+            );
+            let overwrite = match overwrite_remaining {
+                Some(overwrite) => overwrite,
+                None => match progress.overwrite(&target).await? {
+                    OverwriteChoice::Yes => true,
+                    OverwriteChoice::No => false,
+                    choice @ (OverwriteChoice::All | OverwriteChoice::None) => {
+                        let overwrite = matches!(choice, OverwriteChoice::All);
+                        overwrite_remaining = Some(overwrite);
+                        overwrite
+                    }
+                },
+            };
+            if !overwrite {
+                self.trace("SKIP existing copy destination", &target)?;
+                continue;
+            }
+            ensure!(
+                !upload || self.sftp.support_posix_rename(),
+                "The SFTP server does not support atomic file replacement"
+            );
+            let directory = transfer.destination.join(format!(
+                ".vimdir-copy-{}-{}",
+                std::process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+            ));
+            self.trace("WRITE copy staging directory", &directory)?;
+            if upload {
+                self.sftp
+                    .fs()
+                    .dir_builder()
+                    .permissions(0o700.into())
+                    .create(&directory)
+                    .await?;
+            } else {
+                fs::DirBuilder::new().mode(0o700).create(&directory)?;
+            }
+            let staged = staging.insert(StagedCopy {
+                directory,
+                direction,
+            });
+            let payload = staged.directory.join("payload");
+            progress.item(source.clone())?;
+            self.trace("READ copy source", &source)?;
+            self.trace("WRITE copy staging payload", &payload)?;
+            self.copy_file(&source, &payload, direction, progress)
+                .await?;
+            ensure!(
+                !progress.cancel.load(Ordering::Relaxed),
+                "Operation cancelled; partial work may remain"
+            );
+            self.trace("OVERWRITE copy destination", &target)?;
+            if upload {
+                self.sftp.fs().rename(&payload, &target).await?;
+            } else {
+                fs::rename(&payload, &target)?;
+            }
+            self.remove_staging(staged).await?;
+            *staging = None;
+        }
+        Ok(())
+    }
+
+    async fn is_regular_file(&self, path: &Path, endpoint: &Endpoint) -> Result<Option<bool>> {
+        self.trace("READ copy metadata", path)?;
+        if matches!(endpoint, Endpoint::Remote) {
+            return match self.sftp.fs().symlink_metadata(path).await {
+                Ok(meta) => Ok(Some(
+                    meta.file_type()
+                        .context("SFTP server omitted file type")?
+                        .is_file(),
+                )),
+                Err(openssh_sftp_client::Error::SftpError(
+                    openssh_sftp_client::error::SftpErrorKind::NoSuchFile,
+                    _,
+                )) => Ok(None),
+                Err(error) => Err(error.into()),
+            };
+        }
+        match fs::symlink_metadata(path) {
+            Ok(meta) => Ok(Some(meta.is_file())),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn remove_staging(&self, staged: &StagedCopy) -> Result<()> {
+        let payload = staged.directory.join("payload");
+        self.trace("REMOVE copy staging payload", &payload)?;
+        self.trace("REMOVE copy staging directory", &staged.directory)?;
+        match staged.direction {
+            Direction::Upload => {
+                let mut remote = self.sftp.fs();
+                match remote.remove_file(&payload).await {
+                    Ok(())
+                    | Err(openssh_sftp_client::Error::SftpError(
+                        openssh_sftp_client::error::SftpErrorKind::NoSuchFile,
+                        _,
+                    )) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                match remote.remove_dir(&staged.directory).await {
+                    Ok(())
+                    | Err(openssh_sftp_client::Error::SftpError(
+                        openssh_sftp_client::error::SftpErrorKind::NoSuchFile,
+                        _,
+                    )) => Ok(()),
+                    Err(error) => Err(error.into()),
+                }
+            }
+            Direction::Download => {
+                match fs::remove_file(&payload) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+                match fs::remove_dir(&staged.directory) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error.into()),
+                }
+            }
+        }
+    }
+
     fn copy_one<'a>(
         &'a self,
         source: &'a Path,
@@ -662,25 +854,7 @@ impl Remote {
                             meta.is_file(),
                             "Only regular files, folders, and symlinks can be copied"
                         );
-                        let mut input = fs::File::open(source)?;
-                        let output = self
-                            .sftp
-                            .options()
-                            .write(true)
-                            .create_new(true)
-                            .open(target)
-                            .await?;
-                        let mut output = output;
-                        let mut buffer = [0u8; 65536];
-                        loop {
-                            let count = input.read(&mut buffer)?;
-                            if count == 0 {
-                                break;
-                            }
-                            output.write_all(&buffer[..count]).await?;
-                            progress.bytes.fetch_add(count as u64, Ordering::Relaxed);
-                        }
-                        output.close().await?;
+                        self.copy_file(source, target, direction, progress).await?;
                     }
                 }
                 Direction::Download => {
@@ -718,30 +892,66 @@ impl Remote {
                             kind.is_file(),
                             "Only regular files, folders, and symlinks can be copied"
                         );
-                        let mut output = fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(target)?;
-                        let mut input = self.sftp.open(source).await?;
-                        let mut offset = 0u64;
-                        loop {
-                            input.seek(std::io::SeekFrom::Start(offset)).await?;
-                            let Some(buffer) = input.read(65536, Default::default()).await? else {
-                                break;
-                            };
-                            ensure!(!buffer.is_empty(), "SFTP returned empty data without EOF");
-                            let count = buffer.len();
-                            offset += count as u64;
-                            output.write_all(&buffer)?;
-                            progress.bytes.fetch_add(count as u64, Ordering::Relaxed);
-                        }
-                        output.sync_all()?;
-                        input.close().await?;
+                        self.copy_file(source, target, direction, progress).await?;
                     }
                 }
             }
             Ok(())
         })
+    }
+
+    async fn copy_file(
+        &self,
+        source: &Path,
+        target: &Path,
+        direction: Direction,
+        progress: &Reporter,
+    ) -> Result<()> {
+        match direction {
+            Direction::Upload => {
+                let mut input = fs::File::open(source)?;
+                let output = self
+                    .sftp
+                    .options()
+                    .write(true)
+                    .create_new(true)
+                    .open(target)
+                    .await?;
+                let mut output = output;
+                let mut buffer = [0u8; 65536];
+                loop {
+                    let count = input.read(&mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    output.write_all(&buffer[..count]).await?;
+                    progress.bytes.fetch_add(count as u64, Ordering::Relaxed);
+                }
+                output.close().await?;
+            }
+            Direction::Download => {
+                let mut output = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(target)?;
+                let mut input = self.sftp.open(source).await?;
+                let mut offset = 0u64;
+                loop {
+                    input.seek(std::io::SeekFrom::Start(offset)).await?;
+                    let Some(buffer) = input.read(65536, Default::default()).await? else {
+                        break;
+                    };
+                    ensure!(!buffer.is_empty(), "SFTP returned empty data without EOF");
+                    let count = buffer.len();
+                    offset += count as u64;
+                    output.write_all(&buffer)?;
+                    progress.bytes.fetch_add(count as u64, Ordering::Relaxed);
+                }
+                output.sync_all()?;
+                input.close().await?;
+            }
+        }
+        Ok(())
     }
 
     fn remove_one<'a>(

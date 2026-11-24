@@ -1,7 +1,7 @@
 use crate::app::{App, DeleteAction, DirectoryPicker, Modal, PickerFocus, TreePurpose};
 use crate::bookmarks::{Dialog as BookmarkDialog, Purpose as BookmarkPurpose};
 use crate::compress::{Compression, FORMATS, Focus as CompressionFocus};
-use crate::remote::{Direction, SyncDialog, Transfer};
+use crate::remote::{Direction, Overwrite, OverwriteChoice, SyncDialog, Transfer};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -136,7 +136,7 @@ INPUT
   Copy/Move bookmarks Tab/Shift+Tab cycles text and saved destination folders
                       Up/Down selects a bookmark; Enter uses focused destination
                       Uploads show SSH destination marks; downloads local marks
-                      SSH copies then ask for transfer confirmation
+                      SSH copies ask for confirmation and prompt on file conflicts
   ! shell: $@         Marked paths, or highlighted entry if none marked
   ! shell: $1         First path; no quotes needed (literal vimdir macros)
   ! shell: $#         Number of supplied paths; do not quote $@ or $1 macros
@@ -215,6 +215,8 @@ SFTP
   Tab                 Switch Local / Remote focus; each side keeps its marks
   Pane cursors        Bright cyan: focused; muted gray: unfocused (both kept)
   c                   Choose copy destination, then confirm transfer
+  Over write file     Yes/No applies to this file. All/None applies to remaining conflicts.
+                      Left/Right or Tab selects. Enter applies. Esc cancels the transfer.
   Destination marks   Upload: SSH user/host bookmarks; download: local bookmarks
   r / M / F7          Rename / move within the active side / mkdir
   m / '               Save/jump folder bookmarks for this SSH user/host
@@ -548,6 +550,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 );
             }
             Modal::Transfer(transfer) => draw_transfer(frame, area, transfer, &remote_host),
+            Modal::Overwrite(prompt) => draw_overwrite(frame, area, prompt),
             Modal::Sync(dialog) => draw_sync(frame, area, dialog, &remote_host),
             Modal::Compress(dialog) => draw_compression(frame, area, dialog),
             Modal::Extract { targets, confirm } => {
@@ -1636,7 +1639,7 @@ fn draw_transfer(frame: &mut Frame, area: Rect, transfer: &Transfer, host: &str)
         format!("Source: {source}"),
         names,
         format!("Destination: {destination}"),
-        "Existing entries will be refused.".into(),
+        "Existing regular files require overwrite confirmation.".into(),
     ]
     .into_iter()
     .enumerate()
@@ -1676,6 +1679,68 @@ fn draw_transfer(frame: &mut Frame, area: Rect, transfer: &Transfer, host: &str)
             ),
         ])),
         rows[5],
+    );
+}
+
+fn draw_overwrite(frame: &mut Frame, area: Rect, prompt: &Overwrite) {
+    let popup = centered(
+        area,
+        area.width.saturating_sub(4).min(90),
+        9.min(area.height.saturating_sub(2)),
+    );
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .title(" Copy conflict ")
+        .style(remote_base())
+        .border_style(remote_accent());
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    let filename = prompt
+        .target
+        .file_name()
+        .unwrap_or(prompt.target.as_os_str());
+    let rows = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+    frame.render_widget(
+        Paragraph::new(format!("Over write file {}?", filename.to_string_lossy()))
+            .style(remote_accent())
+            .wrap(ratatui::widgets::Wrap { trim: false }),
+        rows[0],
+    );
+    if let Some(directory) = prompt.target.parent() {
+        frame.render_widget(
+            Paragraph::new(format!("Destination directory {}", directory.display()))
+                .style(remote_base())
+                .wrap(ratatui::widgets::Wrap { trim: false }),
+            rows[1],
+        );
+    }
+    let buttons: Vec<_> = OverwriteChoice::OPTIONS
+        .iter()
+        .enumerate()
+        .map(|(index, (_, label))| {
+            Span::styled(
+                format!(" [ {label} ] "),
+                if index == prompt.cursor {
+                    remote_focus()
+                } else {
+                    remote_base()
+                },
+            )
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(Line::from(buttons)), rows[2]);
+    frame.render_widget(
+        Paragraph::new("Y/N/A/0 or arrows/Tab · Enter applies · Esc cancels copy")
+            .style(remote_accent()),
+        rows[3],
     );
 }
 

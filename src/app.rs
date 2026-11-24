@@ -9,7 +9,8 @@ use crate::{
     menu::{self, Binding as MenuBinding, Command as MenuCommand},
     preview::{self, Prepared},
     remote::{
-        Direction, Job as RemoteJob, Outcome, Progress, Remote, SyncDialog, SyncRun, Task, Transfer,
+        Direction, Job as RemoteJob, Outcome, Overwrite, OverwriteChoice, Progress, Remote,
+        SyncDialog, SyncRun, Task, Transfer,
     },
     tree::{Command as TreeCommand, Tree},
     ui,
@@ -161,6 +162,7 @@ pub enum Modal {
         confirm: bool,
     },
     Transfer(Transfer),
+    Overwrite(Overwrite),
     Sync(SyncDialog),
     Compress(Compression),
     Extract {
@@ -412,6 +414,11 @@ impl App {
             while let Ok(progress) = job.events.try_recv() {
                 match progress {
                     Progress::Item(path) => self.status = path.display().to_string(),
+                    Progress::Overwrite(prompt) => {
+                        if !job.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                            self.modal = Some(Modal::Overwrite(prompt));
+                        }
+                    }
                     Progress::Done(result) => {
                         completion = Some((
                             result,
@@ -424,6 +431,9 @@ impl App {
         }
         if let Some((result, cancelled)) = completion {
             self.job = None;
+            if matches!(self.modal, Some(Modal::Overwrite(_))) {
+                self.modal = None;
+            }
             match result {
                 Ok(Outcome::Information(_)) if cancelled => {
                     self.status = "File information cancelled".into();
@@ -1534,6 +1544,7 @@ eval "$vimdir_shell_command""#;
             Some(Modal::Bookmark(_)) => "BOOKMARKS",
             Some(Modal::Connect(_)) => "INPUT",
             Some(Modal::Transfer(_)) => "COPY CONFIRM",
+            Some(Modal::Overwrite(_)) => "OVERWRITE",
             Some(Modal::Sync(_)) => "RSYNC",
             Some(Modal::DirectoryPicker(picker))
                 if matches!(picker.browser.modal, Some(Modal::Search { .. })) =>
@@ -1683,7 +1694,9 @@ eval "$vimdir_shell_command""#;
         if key.code == K::Char('z') && key.modifiers.contains(M::CONTROL) {
             return self.suspend(terminal);
         }
-        if let Some(job) = &self.job {
+        if let Some(job) = &self.job
+            && !matches!(self.modal, Some(Modal::Overwrite(_)))
+        {
             if key.code == K::Esc {
                 job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.status = "Cancelling remote operation".into();
@@ -1898,6 +1911,35 @@ eval "$vimdir_shell_command""#;
                         _ => {}
                     }
                     self.modal = Some(Modal::Transfer(transfer));
+                }
+                Modal::Overwrite(mut prompt) => {
+                    let count = OverwriteChoice::OPTIONS.len();
+                    match key.code {
+                        K::Esc => {
+                            if let Some(job) = &self.job {
+                                job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            self.status = "Cancelling remote operation".into();
+                            return Ok(());
+                        }
+                        K::Enter => {
+                            // The worker may already have been cancelled.
+                            let _ = prompt.reply.send(OverwriteChoice::OPTIONS[prompt.cursor].0);
+                            return Ok(());
+                        }
+                        K::Char('y' | 'Y') => prompt.cursor = 0,
+                        K::Char('n' | 'N') => prompt.cursor = 1,
+                        K::Char('a' | 'A') => prompt.cursor = 2,
+                        K::Char('0') => prompt.cursor = 3,
+                        K::Tab | K::Right | K::Char('l') => {
+                            prompt.cursor = (prompt.cursor + 1) % count
+                        }
+                        K::BackTab | K::Left | K::Char('h') => {
+                            prompt.cursor = (prompt.cursor + count - 1) % count;
+                        }
+                        _ => {}
+                    }
+                    self.modal = Some(Modal::Overwrite(prompt));
                 }
                 Modal::Sync(mut dialog) => {
                     match key.code {

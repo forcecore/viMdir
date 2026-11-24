@@ -519,8 +519,13 @@ without marks, the highlighted entry is used. The destination dialog starts at
 the other pane's current directory; edit it or Tab to a destination bookmark,
 then press Enter. The confirmation shows direction, host, paths, and count;
 No is initially selected. Press **Y then Enter** to copy. Files, nested folders,
-and symbolic links are supported. Existing destinations are refused, including
-existing directories: copy does not merge trees. Sources and marks are preserved.
+and symbolic links are supported. When a regular file would replace an existing
+regular file, **Yes** overwrites it and **No** skips it. **All** overwrites this
+file and every later file conflict in the transfer. **None** skips this file and
+every later conflict. New files are copied with either choice. Use arrows or Tab
+to choose, Enter to apply, or Esc to cancel the transfer. The initial choice is
+No. Upload overwrites require the SFTP server's atomic `posix-rename` extension.
+Existing directories and symlinks are refused. Sources and marks are preserved.
 Progress shows bytes transferred; Esc cancels. Partial destination files/folders
 may remain after cancellation or failure; inspect the operation log.
 
