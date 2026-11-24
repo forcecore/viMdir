@@ -174,7 +174,7 @@ impl Command {
                 if context == Context::Local {
                     "Connect SSH/SFTP"
                 } else {
-                    "Disconnect SSH/SFTP"
+                    "Disconnect SSH/SFTP (confirm)"
                 },
                 if context == Context::Local {
                     "s / :ssh DEST"

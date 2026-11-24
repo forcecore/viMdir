@@ -203,7 +203,7 @@ Archive viewing uses your configured viewer; extraction uses Ark.
 SFTP
   :ssh DEST [DIR]     Connect directly; quote remote folders containing spaces
   :ssh                Open the connection prompt; failures remain editable there
-  s                   Connect: SSH alias [remote directory]; s disconnects
+  s                   Connect: SSH alias [remote directory]; confirm disconnect when connected
   Connection prompt   Up/Down recall history; Tab/Shift+Tab complete a prefix
                       During completion, Down/Up cycle the same matches
   Connection editing  Left/Right, Home/End, Backspace/Delete; Ctrl+U clears

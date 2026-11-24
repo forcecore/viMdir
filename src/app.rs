@@ -1730,7 +1730,9 @@ eval "$vimdir_shell_command""#;
             }
         }
         if self.peer.is_some() && self.modal.is_none() {
-            if key.code == K::Char('q') && !key.modifiers.intersects(M::CONTROL | M::ALT) {
+            if matches!(key.code, K::Char('q' | 's'))
+                && !key.modifiers.intersects(M::CONTROL | M::ALT)
+            {
                 self.quit_or_close_remote();
                 return Ok(());
             }
@@ -1739,9 +1741,6 @@ eval "$vimdir_shell_command""#;
                 std::mem::swap(self, &mut peer);
                 self.peer = Some(peer);
                 return Ok(());
-            }
-            if key.code == K::Char('s') && !key.modifiers.intersects(M::CONTROL | M::ALT) {
-                return self.disconnect_remote();
             }
             if !self.busy()
                 && matches!(key.code, K::Char('c') | K::Insert)

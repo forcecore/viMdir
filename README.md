@@ -272,7 +272,7 @@ in the archive dialog it appears only when the name field is focused.
 | `q` / `:q` | Confirm closing an open remote connection; otherwise exit to shell |
 | Ctrl+Q / Alt+X | Exit vimdir to the local shell directory |
 | Ctrl+Z | Suspend; `fg` resumes in the shell |
-| `s` | Connect/disconnect SFTP in Normal mode |
+| `s` | Connect to SFTP or confirm disconnect in Normal mode |
 | Tab in SFTP mode | Switch Local/Remote focus |
 | `R` / `:rsync` in SFTP mode | Open the sync dialog for the highlighted directories |
 | Esc | Normal: clear all marks and search; Visual: finish range and keep marks |
@@ -504,12 +504,13 @@ rsync. Each side keeps its own cursor, marks, history, search, and hidden-file
 setting. Enter opens folders, Backspace goes up,
 `H/L` browses history, and `.` or Ctrl+H toggles hidden files. Remote listings
 have the same spinner, cancellation, 5,000-entry display cap, and whole-directory
-search as local listings. Network reads use a separate worker. Press **`s`** again
-to disconnect and restore the previous local column layout. **q** and **:q** in
-either pane instead ask **Close remote?**, with No selected. Y then Enter closes
-the connection; Enter on No or Esc preserves both panes, their cursors and marks.
-Confirmed closure returns to local browsing. **Ctrl+Q / Alt+X** exits vimdir from
-the browser and hands the local directory back to your shell.
+search as local listings. Network reads use a separate worker. Press **`s`**,
+**`q`**, or **`:q`** in either pane to open **Close remote?** with No selected.
+The **Disconnect SSH/SFTP** item in the **F12** command menu opens the same
+dialog. Y then Enter closes the connection and restores the previous local column
+layout. Enter on No or Esc preserves both panes, their cursors and marks.
+**Ctrl+Q / Alt+X** exits vimdir from the browser and hands the local directory
+back to your shell.
 
 Tab is unbound in the local browser; Enter opens directories/files. Dialogs keep
 their own Tab navigation.

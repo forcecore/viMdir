@@ -4832,6 +4832,9 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     );
     let start = session.output.len();
     session.terminal.write_all(b"s")?;
+    session.wait_for(start, b"Close remote?")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"y\r")?;
     session.wait_for(start, b"SFTP disconnected")?;
     let start = session.output.len();
     session
@@ -4843,7 +4846,7 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
         .terminal
         .write_all(b"\t/keep.txt\r /keep.txt\r\t/keep-remote.txt\r /keep-remote.txt\r")?;
     session.wait_for(start, b"1 marked")?;
-    for (index, open) in [b"q".as_slice(), b":q\r", b"\tq", b":q\r"]
+    for (index, open) in [b"q".as_slice(), b":q\r", b"s", b"\tq", b":q\r", b"s"]
         .into_iter()
         .enumerate()
     {
@@ -4874,7 +4877,7 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
                 == 3,
             "Cancelled remote close lost pane marks"
         );
-        let expected = if index < 2 {
+        let expected = if index < 3 {
             remote.join("keep-remote.txt")
         } else {
             local.join("keep.txt")
@@ -6892,6 +6895,9 @@ fn sftp_remote_directory_bookmarks_are_scoped_and_work_in_move_destination_brows
     session.wait_for(start, b"[NORMAL]")?;
     let start = session.output.len();
     session.terminal.write_all(b"s")?;
+    session.wait_for(start, b"Close remote?")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"y\r")?;
     session.wait_for(start, b"SFTP disconnected")?;
     // The target spelling changes, while OpenSSH resolves the same user/host.
     let user = Command::new("id").arg("-un").output()?;
@@ -7336,6 +7342,26 @@ fn sftp_remote_command_menu_shows_available_actions_and_dispatches_them() -> Res
     );
     let start = session.output.len();
     choose_menu_label(&mut session, &local_labels, "Disconnect SSH/SFTP")?;
+    session.wait_for(start, b"Close remote?")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"\r")?;
+    session.wait_for(start, b"Remote close cancelled")?;
+    ensure!(
+        session
+            .screen
+            .screen()
+            .contents()
+            .contains("menu-renamed.txt"),
+        "Cancelling the menu action lost the remote pane"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b[24~")?;
+    session.wait_for(start, b"[MENU]")?;
+    let start = session.output.len();
+    choose_menu_label(&mut session, &local_labels, "Disconnect SSH/SFTP")?;
+    session.wait_for(start, b"Close remote?")?;
+    let start = session.output.len();
+    session.terminal.write_all(b"y\r")?;
     session.wait_for(start, b"SFTP disconnected")?;
     session.finish()?;
     eprintln!(
