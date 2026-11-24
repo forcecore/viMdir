@@ -4260,6 +4260,135 @@ fn compression_with_real_ark_preserves_contents_in_all_four_formats() -> Result<
 
 #[test]
 #[ignore = "Run through tests/sftp_e2e.py or tests/sftp_localhost.py"]
+fn sftp_remote_copy_overwrite_choices_apply_to_the_current_transfer() -> Result<()> {
+    let fixture =
+        PathBuf::from(std::env::var_os("VIMDIR_SFTP_FIXTURE").context("Use an SFTP test runner")?);
+    let host = std::env::var("VIMDIR_SFTP_TEST_HOST").unwrap_or_else(|_| "vimdir-e2e".into());
+    let path = std::env::join_paths(std::iter::once(fixture.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").context("PATH missing")?),
+    ))?;
+    let names = ["01.txt", "02.txt", "03.txt", "04.txt", "05-new.txt"];
+    let existing = b"existing destination contents";
+    for (label, download, prompts, replaced) in [
+        (
+            "upload",
+            false,
+            &[
+                ("01.txt", b"y\r".as_slice()),
+                ("02.txt", b"\r".as_slice()), // Enter uses the default No.
+                ("03.txt", b"a\r".as_slice()),
+            ][..],
+            [true, false, true, true, true],
+        ),
+        (
+            "download",
+            true,
+            &[("01.txt", b"y\r".as_slice()), ("02.txt", b"0\r".as_slice())][..],
+            [true, false, false, false, true],
+        ),
+    ] {
+        let local = fixture.join(format!("overwrite-{label}-local"));
+        let remote = fixture.join(format!("overwrite-{label}-remote"));
+        eprintln!(
+            "Writing SFTP copy fixtures {} and {}",
+            local.display(),
+            remote.display()
+        );
+        fs::create_dir_all(&local)?;
+        fs::create_dir_all(&remote)?;
+        let (source, target) = if download {
+            (&remote, &local)
+        } else {
+            (&local, &remote)
+        };
+        for (index, name) in names.iter().enumerate() {
+            fs::write(source.join(name), name.as_bytes())?;
+            if index < names.len() - 1 {
+                fs::write(target.join(name), existing)?;
+            }
+        }
+        fs::write(target.join("untouched.txt"), b"unrelated destination file")?;
+        let mut session = Session::launch_with_env(
+            "/bin/bash",
+            &local,
+            &local.join("cwd"),
+            &path,
+            &[(
+                "XDG_STATE_HOME",
+                fixture.join("overwrite-state").as_os_str(),
+            )],
+        )?;
+        let start = session.output.len();
+        session
+            .terminal
+            .write_all(format!("s{host} '{}'\r", remote.display()).as_bytes())?;
+        let remote_listing_marker: &[u8] = if download {
+            b"05-new.txt"
+        } else {
+            b"untouched.txt"
+        };
+        session.wait_for(start, remote_listing_marker)?;
+        if !download {
+            session.terminal.write_all(b"\t")?;
+        }
+        let mut start = session.output.len();
+        session.terminal.write_all(b"\x01c\ry\r")?;
+        session.wait_for(start, b"Over write file")?;
+        for (name, keys) in prompts {
+            session.wait_for(start, format!("Over write file {name}?").as_bytes())?;
+            eprintln!(
+                "Reading destination before approval {}",
+                target.join(name).display()
+            );
+            ensure!(
+                fs::read(target.join(name))? == existing,
+                "Conflict changed before approval"
+            );
+            if *name == "01.txt" {
+                for button in ["[ Yes ]", "[ No ]", "[ All ]", "[ None ]"] {
+                    session.wait_for(start, button.as_bytes())?;
+                }
+            }
+            start = session.output.len();
+            session.terminal.write_all(keys)?;
+        }
+        session.wait_remote_complete(start)?;
+        eprintln!(
+            "Reading SFTP copy results {} and {}",
+            source.display(),
+            target.display()
+        );
+        for (name, replaced) in names.into_iter().zip(replaced) {
+            let expected = if replaced { name.as_bytes() } else { existing };
+            ensure!(
+                fs::read(target.join(name))? == expected,
+                "Unexpected {label} result for {name}"
+            );
+            ensure!(
+                fs::read(source.join(name))? == name.as_bytes(),
+                "{label} changed source {name}"
+            );
+        }
+        ensure!(
+            fs::read(target.join("untouched.txt"))? == b"unrelated destination file",
+            "Copy modified an unrelated file"
+        );
+        for entry in fs::read_dir(target)? {
+            ensure!(
+                !entry?
+                    .file_name()
+                    .as_encoded_bytes()
+                    .starts_with(b".vimdir-copy-"),
+                "Copy left staging behind"
+            );
+        }
+        session.finish()?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Run through tests/sftp_e2e.py or tests/sftp_localhost.py"]
 fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let fixture =
@@ -4344,7 +4473,9 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
     session.wait_for(start, b"Copy 2 entries?")?;
     session.wait_for(start, "Local → Remote".as_bytes())?;
     session.wait_for(start, b"[ No ]")?;
-    let remote_background = session.colors_for("Existing entries will be refused.")?.1;
+    let remote_background = session
+        .colors_for("Existing regular files require overwrite confirmation.")?
+        .1;
     let remote_focus = session.colors_for("[ No ]")?;
     ensure!(
         remote_background != local_dialog_background,
@@ -4390,7 +4521,7 @@ fn sftp_remote_round_trip_sync_and_mutations() -> Result<()> {
         !remote.join("keep.txt").exists(),
         "Copy included unselected local entry"
     );
-    // Existing outputs must fail and preserve both source and destination.
+    // The existing folder still cannot be replaced or merged.
     let start = session.output.len();
     session.terminal.write_all(b"c\ry\r")?;
     session.wait_for(start, b"Remote operation failed")?;

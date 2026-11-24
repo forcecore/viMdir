@@ -1013,7 +1013,7 @@ python tests/sftp_e2e.py
 This harness additionally requires `pm2`, `sshd`, `ssh-keygen`, `rsync`,
 `hashed_util`, and `logzero`. It generates temporary host/client keys and isolated
 SSH configuration, never reading production keys. It verifies actual uploads,
-downloads, symlinks, mutations, overwrite refusal, cancellation, browsing, capped
+downloads, symlinks, mutations, overwrite choices, cancellation, browsing, capped
 search, rsync defaults/direction/preview/deletion, and local shell cwd handoff.
 Remote preview checks cover F3/Enter, gzip transfer, private temporary files and
 cleanup, size refusal, fresh metadata, cancellation, and missing tools/viewers.
