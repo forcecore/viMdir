@@ -215,6 +215,7 @@ SFTP
   Tab                 Switch Local / Remote focus; each side keeps its marks
   Pane cursors        Bright cyan: focused; muted gray: unfocused (both kept)
   c                   Choose copy destination, then confirm transfer
+  Regular file copy   Local OpenSSH scp in SFTP mode (OpenSSH 9.0+)
   Over write file     Yes/No applies to this file. All/None applies to remaining conflicts.
                       Left/Right or Tab selects. Enter applies. Esc cancels the transfer.
   Destination marks   Upload: SSH user/host bookmarks; download: local bookmarks
@@ -227,7 +228,8 @@ SFTP
   Rsync defaults      -a -u -z on; --delete-delay off; Cancel selected
   Rsync dialog        Up/Down or Tab: field; Space/Left/Right: toggle
   Preview             rsync dry run; Enter returns to the unchanged dialog
-  Transfer            Byte progress; Esc cancels; partial work can remain
+  Copy progress       Current item and bytes from completed files
+  Transfer            Esc cancels; partial work can remain
   SSH                 Uses OpenSSH config, keys, agent, host aliases and jump hosts
   Remote preview      F3 / Enter: strictly less than 10,000,000 bytes (10 MB)
   Preview tools       gzip locally/remotely, plus remote SSH shell access

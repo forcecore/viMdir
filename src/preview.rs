@@ -96,9 +96,8 @@ impl Drop for Prepared {
     }
 }
 
-// Stderr is drained concurrently so neither gzip nor ssh can block on a full
-// error pipe. Retain a bounded diagnostic prefix rather than unbounded output.
-async fn diagnostics(mut stderr: tokio::process::ChildStderr) -> Result<String> {
+// Drain stderr concurrently with the child and retain a bounded diagnostic prefix.
+pub(crate) async fn diagnostics(mut stderr: tokio::process::ChildStderr) -> Result<String> {
     let mut buffer = [0u8; 4096];
     let mut retained = Vec::new();
     loop {

@@ -127,7 +127,8 @@ are invoked at runtime for the corresponding actions:
 | Trash | `gio`, as described below |
 | `x` Extract here | `ark` (Qt/KDE runtime dependencies; no Rust bindings) |
 | `C` Compress | `ark`, with support for the selected archive format |
-| `s` SFTP | `ssh` locally; an SSH server with SFTP on the remote host |
+| `s` SFTP | `ssh` locally and an SSH server with SFTP on the remote host |
+| `c` in SFTP mode | OpenSSH 9.0 or later for local `scp` in SFTP mode |
 | Remote F3 / Enter preview | `gzip` locally and remotely, remote shell access over SSH, and the usual viewer/pager locally |
 | `R` / `:rsync` directory sync | `rsync` locally and remotely, plus remote shell access over SSH |
 | Shell commands | `$SHELL`, or `/bin/sh` when unset |
@@ -519,16 +520,18 @@ their own Tab navigation.
 without marks, the highlighted entry is used. The destination dialog starts at
 the other pane's current directory; edit it or Tab to a destination bookmark,
 then press Enter. The confirmation shows direction, host, paths, and count;
-No is initially selected. Press **Y then Enter** to copy. Files, nested folders,
-and symbolic links are supported. When a regular file would replace an existing
+No is initially selected. Press **Y then Enter** to copy. Local OpenSSH `scp`
+transfers regular files over SFTP. Vimdir traverses folders and copies symbolic
+links as links. When a regular file would replace an existing
 regular file, **Yes** overwrites it and **No** skips it. **All** overwrites this
 file and every later file conflict in the transfer. **None** skips this file and
 every later conflict. New files are copied with either choice. Use arrows or Tab
 to choose, Enter to apply, or Esc to cancel the transfer. The initial choice is
 No. Upload overwrites require the SFTP server's atomic `posix-rename` extension.
 Existing directories and symlinks are refused. Sources and marks are preserved.
-Progress shows bytes transferred; Esc cancels. Partial destination files/folders
-may remain after cancellation or failure; inspect the operation log.
+The status bar shows the current item and counts bytes from completed files.
+Esc cancels the transfer. Partial work may remain after cancellation or failure.
+Inspect the operation log for the affected paths.
 
 **Remote mutations:** `r`/F2 renames the cursor entry, `M`/F6 moves marked/current
 entries to a path on the same server, and F7 or `:mkdir` creates a directory.
@@ -581,9 +584,9 @@ runs the selected operation. Preview is advisory: files can change before Sync.
 With Archive unchecked, vimdir still uses `-rlt` for recursive copies preserving
 links and timestamps. OpenSSH connection settings are shared with rsync.
 
-SFTP browsing/copy needs no remote shell utilities. Rsync additionally requires
-`rsync` on both machines and permission to execute a remote POSIX shell command;
-an SFTP-only account may therefore browse and copy but cannot synchronize.
+An SFTP-only account supports browsing and copy. Directory synchronization
+requires `rsync` on both machines and permission to execute a remote POSIX shell
+command.
 Rsync paths are passed literally, including spaces and wildcard characters;
 non-UTF-8 remote directory names currently require SFTP copy instead of rsync.
 Missing tools and connection failures are reported explicitly. Private SSH
@@ -998,7 +1001,7 @@ then runs the real terminal SFTP/rsync checks in a disposable
 `/tmp/vimdir-{UID}/vimdir-sftp-localhost-*` directory. Your existing OpenSSH
 configuration and keys provide authentication; the test does not inspect private keys, update
 known-host files, or start/stop SSH services. Localhost must already be trusted,
-with `rsync` and `gzip` available remotely. Local prerequisites are Cargo, Bash, OpenSSH,
+with `rsync` and `gzip` available remotely. Local prerequisites are Cargo, Bash, OpenSSH 9.0 or later,
 rsync, gzip, Python, and `logzero`. This runner needs no PM2. Fixtures are removed even
 when a check fails, and an outer sentinel verifies that synchronization leaves
 unrelated test data unchanged.

@@ -146,8 +146,8 @@ impl Command {
             Self::Copy => (
                 match context {
                     Context::Local => "Copy / bookmark destination",
-                    Context::ConnectedLocal => "Copy to remote (overwrite prompt)",
-                    Context::Remote => "Copy to local (overwrite prompt)",
+                    Context::ConnectedLocal => "Copy to remote (scp)",
+                    Context::Remote => "Copy to local (scp)",
                 },
                 "c / Insert",
             ),

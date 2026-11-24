@@ -1,4 +1,4 @@
-//! OpenSSH owns authentication; this module owns SFTP protocol and transfer jobs.
+//! OpenSSH owns authentication and bulk copies; this module coordinates remote jobs.
 use crate::bookmarks::Scope as BookmarkScope;
 use crate::files::{self, ENTRY_LIMIT, Entry, Listing, Sort};
 use crate::logging::{self, Group};
@@ -8,7 +8,7 @@ use futures_util::{StreamExt, future::BoxFuture};
 use openssh_sftp_client::{Sftp, SftpOptions};
 use std::{
     fs,
-    io::{ErrorKind, Read, Write},
+    io::ErrorKind,
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
         fs::{DirBuilderExt, symlink},
@@ -23,7 +23,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt},
     process::Child,
     runtime::Runtime,
     sync::oneshot,
@@ -72,6 +72,12 @@ pub struct Overwrite {
 struct StagedCopy {
     directory: PathBuf,
     direction: Direction,
+    scp: Option<Child>,
+}
+
+enum CopyPlacement {
+    New,
+    Replace,
 }
 
 enum Endpoint {
@@ -569,8 +575,22 @@ impl Remote {
                         }
                     }
                 }.await;
-                if let Some(staged) = staging {
-                    let cleanup = tokio::time::timeout(Duration::from_secs(5), remote.remove_staging(&staged)).await;
+                if let Some(mut staged) = staging {
+                    let cleanup = tokio::time::timeout(Duration::from_secs(5), async {
+                        if let Some(child) = &mut staged.scp
+                            && let Some(pid) = child.id()
+                        {
+                            // The transfer owns this process group, including scp's ssh child.
+                            if unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) } != 0 {
+                                let error = std::io::Error::last_os_error();
+                                if error.raw_os_error() != Some(libc::ESRCH) {
+                                    return Err(error).context("Stop scp process group");
+                                }
+                            }
+                            child.wait().await.context("Reap scp")?;
+                        }
+                        remote.remove_staging(&staged).await
+                    }).await;
                     if let Err(error) = cleanup.context("Copy staging cleanup timed out").and_then(|result| result) {
                         logging::error(Group::Ssh, &format!("[VIMDIR-10] Copy staging cleanup failed: {error:#}"), &staged.directory)?;
                     }
@@ -678,7 +698,7 @@ impl Remote {
                 .join(source.file_name().context("Missing source filename")?);
             let Some(target_is_file) = self.is_regular_file(&target, &target_endpoint).await?
             else {
-                self.copy_one(&source, &target, direction, progress, 0)
+                self.copy_one(&source, &target, direction, progress, staging, 0)
                     .await?;
                 continue;
             };
@@ -708,44 +728,17 @@ impl Remote {
                 !upload || self.sftp.support_posix_rename(),
                 "The SFTP server does not support atomic file replacement"
             );
-            let directory = transfer.destination.join(format!(
-                ".vimdir-copy-{}-{}",
-                std::process::id(),
-                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-            ));
-            self.trace("WRITE copy staging directory", &directory)?;
-            if upload {
-                self.sftp
-                    .fs()
-                    .dir_builder()
-                    .permissions(0o700.into())
-                    .create(&directory)
-                    .await?;
-            } else {
-                fs::DirBuilder::new().mode(0o700).create(&directory)?;
-            }
-            let staged = staging.insert(StagedCopy {
-                directory,
-                direction,
-            });
-            let payload = staged.directory.join("payload");
             progress.item(source.clone())?;
             self.trace("READ copy source", &source)?;
-            self.trace("WRITE copy staging payload", &payload)?;
-            self.copy_file(&source, &payload, direction, progress)
-                .await?;
-            ensure!(
-                !progress.cancel.load(Ordering::Relaxed),
-                "Operation cancelled; partial work may remain"
-            );
-            self.trace("OVERWRITE copy destination", &target)?;
-            if upload {
-                self.sftp.fs().rename(&payload, &target).await?;
-            } else {
-                fs::rename(&payload, &target)?;
-            }
-            self.remove_staging(staged).await?;
-            *staging = None;
+            self.copy_file(
+                &source,
+                &target,
+                direction,
+                CopyPlacement::Replace,
+                progress,
+                staging,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -776,39 +769,40 @@ impl Remote {
     async fn remove_staging(&self, staged: &StagedCopy) -> Result<()> {
         let payload = staged.directory.join("payload");
         self.trace("REMOVE copy staging payload", &payload)?;
+        match staged.direction {
+            Direction::Upload => match self.sftp.fs().remove_file(&payload).await {
+                Ok(())
+                | Err(openssh_sftp_client::Error::SftpError(
+                    openssh_sftp_client::error::SftpErrorKind::NoSuchFile,
+                    _,
+                )) => {}
+                Err(error) => return Err(error.into()),
+            },
+            Direction::Download => match fs::remove_file(&payload) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            },
+        }
+        self.remove_staging_dir(staged).await
+    }
+
+    async fn remove_staging_dir(&self, staged: &StagedCopy) -> Result<()> {
         self.trace("REMOVE copy staging directory", &staged.directory)?;
         match staged.direction {
-            Direction::Upload => {
-                let mut remote = self.sftp.fs();
-                match remote.remove_file(&payload).await {
-                    Ok(())
-                    | Err(openssh_sftp_client::Error::SftpError(
-                        openssh_sftp_client::error::SftpErrorKind::NoSuchFile,
-                        _,
-                    )) => {}
-                    Err(error) => return Err(error.into()),
-                }
-                match remote.remove_dir(&staged.directory).await {
-                    Ok(())
-                    | Err(openssh_sftp_client::Error::SftpError(
-                        openssh_sftp_client::error::SftpErrorKind::NoSuchFile,
-                        _,
-                    )) => Ok(()),
-                    Err(error) => Err(error.into()),
-                }
-            }
-            Direction::Download => {
-                match fs::remove_file(&payload) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
-                match fs::remove_dir(&staged.directory) {
-                    Ok(()) => Ok(()),
-                    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-                    Err(error) => Err(error.into()),
-                }
-            }
+            Direction::Upload => match self.sftp.fs().remove_dir(&staged.directory).await {
+                Ok(())
+                | Err(openssh_sftp_client::Error::SftpError(
+                    openssh_sftp_client::error::SftpErrorKind::NoSuchFile,
+                    _,
+                )) => Ok(()),
+                Err(error) => Err(error.into()),
+            },
+            Direction::Download => match fs::remove_dir(&staged.directory) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.into()),
+            },
         }
     }
 
@@ -818,6 +812,7 @@ impl Remote {
         target: &'a Path,
         direction: Direction,
         progress: &'a Reporter,
+        staging: &'a mut Option<StagedCopy>,
         depth: usize,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
@@ -845,6 +840,7 @@ impl Remote {
                                 &target.join(child.file_name()),
                                 direction,
                                 progress,
+                                staging,
                                 depth + 1,
                             )
                             .await?;
@@ -854,7 +850,15 @@ impl Remote {
                             meta.is_file(),
                             "Only regular files, folders, and symlinks can be copied"
                         );
-                        self.copy_file(source, target, direction, progress).await?;
+                        self.copy_file(
+                            source,
+                            target,
+                            direction,
+                            CopyPlacement::New,
+                            progress,
+                            staging,
+                        )
+                        .await?;
                     }
                 }
                 Direction::Download => {
@@ -883,6 +887,7 @@ impl Remote {
                                 &target.join(child.filename()),
                                 direction,
                                 progress,
+                                staging,
                                 depth + 1,
                             )
                             .await?;
@@ -892,7 +897,15 @@ impl Remote {
                             kind.is_file(),
                             "Only regular files, folders, and symlinks can be copied"
                         );
-                        self.copy_file(source, target, direction, progress).await?;
+                        self.copy_file(
+                            source,
+                            target,
+                            direction,
+                            CopyPlacement::New,
+                            progress,
+                            staging,
+                        )
+                        .await?;
                     }
                 }
             }
@@ -905,53 +918,155 @@ impl Remote {
         source: &Path,
         target: &Path,
         direction: Direction,
+        placement: CopyPlacement,
         progress: &Reporter,
+        staging: &mut Option<StagedCopy>,
     ) -> Result<()> {
+        ensure!(
+            source.is_absolute() && target.is_absolute(),
+            "SCP requires absolute copy paths"
+        );
+        let directory = target
+            .parent()
+            .context("Destination has no parent directory")?
+            .join(format!(
+                ".vimdir-copy-{}-{}",
+                std::process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+            ));
+        self.trace("WRITE copy staging directory", &directory)?;
         match direction {
             Direction::Upload => {
-                let mut input = fs::File::open(source)?;
-                let output = self
-                    .sftp
+                self.sftp
+                    .fs()
+                    .dir_builder()
+                    .permissions(0o700.into())
+                    .create(&directory)
+                    .await?;
+            }
+            Direction::Download => fs::DirBuilder::new().mode(0o700).create(&directory)?,
+        }
+        let staged = staging.insert(StagedCopy {
+            directory,
+            direction,
+            scp: None,
+        });
+        let payload = staged.directory.join("payload");
+        self.trace("WRITE copy staging payload", &payload)?;
+
+        // Pre-create the private payload with the usual destination permissions.
+        let local_output = match direction {
+            Direction::Upload => {
+                self.sftp
                     .options()
                     .write(true)
                     .create_new(true)
-                    .open(target)
+                    .open(&payload)
+                    .await?
+                    .close()
                     .await?;
-                let mut output = output;
-                let mut buffer = [0u8; 65536];
-                loop {
-                    let count = input.read(&mut buffer)?;
-                    if count == 0 {
-                        break;
-                    }
-                    output.write_all(&buffer[..count]).await?;
-                    progress.bytes.fetch_add(count as u64, Ordering::Relaxed);
-                }
-                output.close().await?;
+                None
             }
-            Direction::Download => {
-                let mut output = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(target)?;
-                let mut input = self.sftp.open(source).await?;
-                let mut offset = 0u64;
-                loop {
-                    input.seek(std::io::SeekFrom::Start(offset)).await?;
-                    let Some(buffer) = input.read(65536, Default::default()).await? else {
-                        break;
-                    };
-                    ensure!(!buffer.is_empty(), "SFTP returned empty data without EOF");
-                    let count = buffer.len();
-                    offset += count as u64;
-                    output.write_all(&buffer)?;
-                    progress.bytes.fetch_add(count as u64, Ordering::Relaxed);
-                }
-                output.sync_all()?;
-                input.close().await?;
+            Direction::Download => Some(fs::File::create_new(&payload)?),
+        };
+        self.run_scp(source, &payload, staged).await?;
+        let size_bytes = if let Some(output) = local_output {
+            output.sync_all()?;
+            Some(output.metadata()?.len())
+        } else {
+            self.sftp.fs().metadata(&payload).await?.len()
+        };
+        ensure!(
+            !progress.cancel.load(Ordering::Relaxed),
+            "Operation cancelled; partial work may remain"
+        );
+        self.trace("PUBLISH copy destination", target)?;
+        match (direction, placement) {
+            (Direction::Upload, CopyPlacement::New) => {
+                self.rename_no_replace(&payload, target).await?
             }
+            (Direction::Upload, CopyPlacement::Replace) => {
+                self.sftp.fs().rename(&payload, target).await?
+            }
+            (Direction::Download, CopyPlacement::New) => {
+                files::rename_entry(&payload, target, Group::Ssh)?
+            }
+            (Direction::Download, CopyPlacement::Replace) => fs::rename(&payload, target)?,
         }
+        if let Some(size_bytes) = size_bytes {
+            progress.bytes.fetch_add(size_bytes, Ordering::Relaxed);
+        }
+        self.remove_staging_dir(staged).await?;
+        *staging = None;
         Ok(())
+    }
+
+    async fn run_scp(&self, source: &Path, payload: &Path, staged: &mut StagedCopy) -> Result<()> {
+        let mut command = tokio::process::Command::new("scp");
+        // Select the SFTP protocol explicitly. Keep SSH on PATH, as in the browser.
+        command.args([
+            "-s",
+            "-B",
+            "-S",
+            "ssh",
+            "-o",
+            "ControlPath=${VIMDIR_SCP_CONTROL}",
+            "--",
+        ]);
+        command.env("VIMDIR_SCP_CONTROL", &self.control);
+        match staged.direction {
+            Direction::Upload => command
+                .arg(source)
+                .arg(self.scp_path(payload, Direction::Upload)),
+            Direction::Download => command
+                .arg(self.scp_path(source, Direction::Download))
+                .arg(payload),
+        };
+        let child = staged.scp.insert(
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .process_group(0)
+                .kill_on_drop(true)
+                .spawn()
+                .context("Could not start scp; install OpenSSH 9.0 or later")?,
+        );
+        let stderr = child
+            .stderr
+            .take()
+            .context("Missing scp diagnostics pipe")?;
+        let (status, diagnostics) = tokio::try_join!(
+            async { child.wait().await.context("Wait for scp") },
+            preview::diagnostics(stderr)
+        )?;
+        staged.scp = None;
+        ensure!(
+            status.success(),
+            "scp exited with {status}: {}",
+            diagnostics.trim()
+        );
+        Ok(())
+    }
+
+    fn scp_path(&self, path: &Path, direction: Direction) -> std::ffi::OsString {
+        let (user, host) = self
+            .host
+            .split_at(self.host.rfind('@').map_or(0, |index| index + 1));
+        let mut remote = if host.contains(':') && !host.starts_with('[') {
+            format!("{user}[{host}]:").into_bytes()
+        } else {
+            format!("{}:", self.host).into_bytes()
+        };
+        for &byte in path.as_os_str().as_bytes() {
+            // Only a remote source is interpreted as a glob by scp.
+            if direction == Direction::Download && matches!(byte, b'\\' | b'*' | b'?' | b'[' | b']')
+            {
+                remote.push(b'\\');
+            }
+            remote.push(byte);
+        }
+        std::ffi::OsString::from_vec(remote)
     }
 
     fn remove_one<'a>(
