@@ -200,7 +200,7 @@ impl Tree {
         self.message.clear();
         if let Some((original_cursor, original_search)) = self.search_origin.take() {
             match key.code {
-                K::Esc => {
+                K::Esc | K::Backspace if key.code == K::Esc || self.search.is_empty() => {
                     self.cursor = original_cursor;
                     self.search = original_search;
                     return Ok(Command::Stay);

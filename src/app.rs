@@ -2146,7 +2146,7 @@ eval "$vimdir_shell_command""#;
                     mut matched,
                 } => {
                     match key.code {
-                        K::Esc => {
+                        K::Esc | K::Backspace if key.code == K::Esc || self.search.is_empty() => {
                             self.reader.cancel();
                             self.loading = None;
                             if let Some(snapshot) = self.search_snapshot.take() {

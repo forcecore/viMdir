@@ -190,7 +190,7 @@ impl Command {
             Self::Edit => ("Edit with external editor", "F4"),
             Self::Refresh => ("Refresh", "F5 / Ctrl+R"),
             Self::Information => ("File information + optional type", "F9"),
-            Self::Search => ("Search filenames", "/"),
+            Self::Search => ("Search filenames", "/ · Empty Backspace exits"),
             Self::RecursiveFind => ("Recursive find (glob; warns if empty)", ":fd PATTERN"),
             Self::FindErrors => ("Find errors", ""),
             Self::NextMatch => ("Next search match", "n"),

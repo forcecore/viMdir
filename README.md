@@ -277,9 +277,10 @@ in the archive dialog it appears only when the name field is focused.
 | `R` / `:rsync` in SFTP mode | Open the sync dialog for the highlighted directories |
 | Esc | Normal: clear all marks and search; Visual: finish range and keep marks |
 
-Search mode edits the query with Backspace or Ctrl+U. Enter accepts it and
-returns to Normal mode; Esc restores the previous cursor and query without
-changing marked files. A query with no match reports that and restores its starting
+Backspace deletes a character from the search query, and Ctrl+U clears it.
+Enter accepts the query and returns to Normal mode. Esc or Backspace on an empty
+query restores the previous cursor and query while keeping marked files.
+A query with no match reports that and restores its starting
 cursor. Matching filenames are underlined. Search does not hide
 nonmatching entries in uncapped directories; capped-directory results are described below. In Visual mode, the range includes the anchor and current
 entry, excludes `..`, and adds to any preexisting marks. Press `v` or Esc to
@@ -431,10 +432,10 @@ matching entries, including entries omitted from the initial listing. Metadata
 is read only for matching entries. Results are also capped at 5,000; refine the
 query if the warning remains. Hidden-file visibility still applies. Enter accepts
 the results, `n`/`N` moves among them, and Normal-mode Esc clears the query and
-reloads the initial listing. Esc while editing search restores the prior view,
-cursor, and query. Marks survive searches and still apply to operations even
-when their files are outside the current results. Small-directory search keeps
-nonmatching entries visible as before.
+reloads the initial listing. Esc or Backspace on an empty query restores the
+prior view, cursor, and query. Marks survive searches and still apply to
+operations even when their files are outside the current results. Small-directory
+search keeps nonmatching entries visible as before.
 
 Local reads share one worker; each SFTP connection has a separate reader, with
 at most one queued request per open browser.
@@ -454,7 +455,8 @@ becomes your shell directory when you exit through the shell function.
 - `l`, Right, or `+` expands a branch; `l`/Right again enters its first child.
 - `h`/Left collapses an open branch or moves to its parent if closed. `-`
   collapses; `.` or Backspace moves directly to the parent.
-- `/` searches expanded branches. Enter accepts the query; Esc cancels search.
+- `/` searches expanded branches. Enter accepts the query. Esc or Backspace on
+  an empty query cancels the search.
   In tree Normal mode, `n`/`N` find next/previous; Space or Ctrl+L finds next.
 - F2 or F5 rereads the selected branch (discarding its expanded descendants).
 
@@ -699,7 +701,8 @@ browser; changes inside the chooser do not affect the source browser.
 - Tab/Shift+Tab cycles between the file list, **Use directory**, and **Cancel**;
   Enter activates the focused button.
 - Esc or `q` cancels the chooser and restores the unchanged destination field.
-  While searching, Esc first cancels just the search.
+  While searching, Esc or Backspace on an empty query cancels the search and
+  returns to the destination browser.
 - `m` lists slots for saving the chooser's folder, and `'` lists its saved folders
   for jumping. Esc closes a bookmark list before cancelling the chooser.
 - Copy, move, trash, permanent delete, rename, viewer/editor, mkdir, refresh,

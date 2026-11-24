@@ -99,7 +99,8 @@ SEARCH
   Type                Find matching filename; capped directories show results
   Enter               Accept and return to Normal mode
   Esc                 Restore previous cursor and search; keep marks
-  Backspace / Ctrl+U  Edit / clear query
+  Backspace           Delete a character or cancel search if query is empty
+  Ctrl+U              Clear query
   LIMIT 5000          / scans whole directory; refine to narrow results
   Loading spinner     - \\ | / in status bar; Esc cancels pending read
 
@@ -151,6 +152,7 @@ DESTINATION BROWSER (F9 in Copy/Move)
   Tab / Shift+Tab     Focus Use directory / Cancel / file list
   Enter on a button   Accept that button
   Esc / q             Return to the unchanged destination field
+  Empty search        Backspace cancels the query and returns to the file list
   Rename, view, refresh, mkdir, shell, and file actions are disabled
 
 MCD
@@ -159,6 +161,7 @@ MCD
   n / N / Space       Next / previous / next search match
   Enter               Choose directory (after leaving Search mode)
   Esc                 Cancel tree or its search mode
+  Empty search        Backspace cancels the query and returns to the tree
   F2 / F5             Reload selected branch
   Home/End, gg/G      First / last directory
   Hidden directories  Follow browser setting; current path remains reachable
