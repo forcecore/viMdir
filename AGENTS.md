@@ -64,6 +64,8 @@ Rust runtime temporary files and fixtures use `files::temp_dir()`: `/tmp/vimdir-
 
 When adding, removing, or changing user-facing functionality, update the F12 menu in `src/menu.rs` in the same change. Keep its labels, bindings, and local/remote availability in sync with the actual handlers, and update help in `src/ui.rs` and `README.md`. Audit repeated bindings in mode-specific help, especially SFTP and F9, rather than only the main key table. Removed functionality must lose both its shortcut and menu entry. Add or adjust regression coverage with user approval.
 
+Never bind F11 in Vimdir. Many terminal emulators use it to toggle full screen.
+
 ## Testing Guidelines
 
 Recommend tests and obtain user acceptance before writing them. Use descriptive behavior-based `#[test]` names. PTY tests use `vt100`; verify independent filesystem/process state, include negative controls, and clean fixtures. Run focused checks before broader checks.
@@ -73,6 +75,8 @@ Tests need Bash, Zsh, GIO, less, gzip, a C compiler, Ark/backends, tar, zstd, an
 ## Commit & Pull Request Guidelines
 
 Use `jj`; run `jj fix src tests` before committing. Write concise imperative subjects. Ask about intermediate commits for substantial work; never push or move main/master bookmarks without instruction.
+
+Give each parallel agent a separate `jj workspace` for tracked edits. Run `jj fix` and commit in the agent workspace, then rebase the committed changes into the default workspace’s history while preserving pending edits.
 
 PRs should explain behavior, validation, and runtime requirements; link issues and include useful terminal captures.
 
