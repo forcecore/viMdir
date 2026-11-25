@@ -124,6 +124,23 @@ pub enum Sort {
     Modified,
 }
 
+pub(crate) fn sort_listing_entries(entries: &mut [Entry], sort: Sort, reverse: bool) {
+    entries.sort_by(|a, b| {
+        (b.directory || b.link)
+            .cmp(&(a.directory || a.link))
+            .then_with(|| {
+                let order = match sort {
+                    Sort::Name => a.folded_name.cmp(&b.folded_name),
+                    Sort::Extension => a.path.extension().cmp(&b.path.extension()),
+                    Sort::Size => a.size_bytes.cmp(&b.size_bytes),
+                    Sort::Modified => a.modified.cmp(&b.modified),
+                }
+                .then_with(|| a.path.cmp(&b.path));
+                if reverse { order.reverse() } else { order }
+            })
+    });
+}
+
 pub const ENTRY_LIMIT: usize = 5_000;
 
 pub struct Listing {
@@ -248,18 +265,7 @@ pub fn list(
             break;
         }
     }
-    entries.sort_by(|a, b| {
-        b.directory.cmp(&a.directory).then_with(|| {
-            let order = match sort {
-                Sort::Name => a.folded_name.cmp(&b.folded_name),
-                Sort::Extension => a.path.extension().cmp(&b.path.extension()),
-                Sort::Size => a.size_bytes.cmp(&b.size_bytes),
-                Sort::Modified => a.modified.cmp(&b.modified),
-            }
-            .then_with(|| a.path.cmp(&b.path));
-            if reverse { order.reverse() } else { order }
-        })
-    });
+    sort_listing_entries(&mut entries, sort, reverse);
     if let Some(parent) = path.parent() {
         entries.insert(
             0,

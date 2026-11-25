@@ -476,18 +476,7 @@ impl Remote {
                     break;
                 }
             }
-            entries.sort_by(|a, b| {
-                b.directory.cmp(&a.directory).then_with(|| {
-                    let order = match sort {
-                        Sort::Name => a.folded_name.cmp(&b.folded_name),
-                        Sort::Extension => a.path.extension().cmp(&b.path.extension()),
-                        Sort::Size => a.size_bytes.cmp(&b.size_bytes),
-                        Sort::Modified => a.modified.cmp(&b.modified),
-                    }
-                    .then_with(|| a.path.cmp(&b.path));
-                    if reverse { order.reverse() } else { order }
-                })
-            });
+            files::sort_listing_entries(&mut entries, sort, reverse);
             if let Some(parent) = path.parent() {
                 entries.insert(
                     0,

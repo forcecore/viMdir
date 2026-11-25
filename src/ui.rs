@@ -69,7 +69,8 @@ FILES AND COMMANDS
   . / Ctrl+H / Alt+Z  Toggle hidden files
   Alt+1/2             Local column count; disabled in SFTP mode
   Alt+N/E/S/T         Sort by name/extension/size/modified
-  Alt+-              Reverse sort
+  Alt+-              Reverse sort within each group
+  Directory listings Directories and symlinks sort together before other entries
 
 COMMAND MENU
   Up/Down or j/k      Move through available commands; wrap at either end

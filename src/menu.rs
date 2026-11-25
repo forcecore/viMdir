@@ -207,7 +207,7 @@ impl Command {
             Self::SortExtension => ("Sort by extension", "Alt+E"),
             Self::SortSize => ("Sort by size", "Alt+S"),
             Self::SortModified => ("Sort by modified time", "Alt+T"),
-            Self::Reverse => ("Reverse sort order", "Alt+-"),
+            Self::Reverse => ("Reverse sort within each group", "Alt+-"),
             Self::OneColumn => ("Columns: one", "Alt+1"),
             Self::TwoColumns => ("Columns: two", "Alt+2"),
             Self::Parent => ("Parent directory", "Backspace"),

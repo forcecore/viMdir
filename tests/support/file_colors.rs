@@ -1,8 +1,9 @@
 use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
-const RULES: &str = "di=01;34:ln=01;36:ex=01;32:*.zip=01;31:*.jpg=35:*.txt=38;5;130";
+const RULES: &str = "di=01;34:ln=01;36:or=33:ex=01;32:*.zip=01;31:*.jpg=35:*.txt=38;5;130";
 const NAMES: &[&str] = &[
+    "0-dangling",
     "a-folder",
     "plain",
     ".hidden",
@@ -29,6 +30,7 @@ fn fixtures(root: &Path) -> Result<()> {
     }
     fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o755))?;
     symlink("plain", root.join("link"))?;
+    symlink("missing-target", root.join("0-dangling"))?;
     Ok(())
 }
 
@@ -65,6 +67,43 @@ fn compare_with_ls(session: &mut Session, root: &Path, rules: &str) -> Result<()
         "Empty browser space does not use the terminal background"
     );
     Ok(())
+}
+
+fn assert_grouped_order(session: &Session, expected: &[&str]) -> Result<()> {
+    let screen = session.screen.screen().contents();
+    let mut previous = None;
+    for name in expected {
+        let index = screen
+            .find(name)
+            .with_context(|| format!("Missing {name}: {screen}"))?;
+        ensure!(
+            previous.is_none_or(|previous| previous < index),
+            "Listing does not follow {expected:?}: {screen}"
+        );
+        previous = Some(index);
+    }
+    Ok(())
+}
+
+fn check_symlink_sort(session: &mut Session) -> Result<()> {
+    assert_grouped_order(
+        session,
+        &["0-dangling@", "a-folder/", "link@", ".hidden", "plain"],
+    )?;
+
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b-")?;
+    session.wait_for(start, "Name ↓".as_bytes())?;
+    wait_for_fresh_listing_ready(session, start)?;
+    assert_grouped_order(
+        session,
+        &["link@", "a-folder/", "0-dangling@", "plain", ".hidden"],
+    )?;
+
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b-")?;
+    session.wait_for(start, "Name ↑".as_bytes())?;
+    wait_for_fresh_listing_ready(session, start)
 }
 
 fn listing_ready(session: &mut Session, start: usize) -> Result<()> {
@@ -114,6 +153,7 @@ fn browser_colors_follow_ls_and_terminal_defaults_in_normal_and_recursive_views(
             session.terminal.write_all(b".")?;
             listing_ready(&mut session, start)?;
             compare_with_ls(&mut session, &root, rules)?;
+            check_symlink_sort(&mut session)?;
             let start = session.output.len();
             session.terminal.write_all(b":fd *\r")?;
             session.wait_for(start, b"Find complete")?;
@@ -169,6 +209,7 @@ fn sftp_remote_browser_colors_match_ls_in_directory_and_recursive_views() -> Res
     session.terminal.write_all(b".")?;
     listing_ready(&mut session, start)?;
     compare_with_ls(&mut session, &remote, RULES)?;
+    check_symlink_sort(&mut session)?;
     let start = session.output.len();
     session.terminal.write_all(b":fd *\r")?;
     session.wait_for(start, b"Find complete")?;

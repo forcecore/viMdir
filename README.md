@@ -294,7 +294,9 @@ Function keys remain: F1 help, F2 rename, F3 viewer, F4 external editor, F5
 refresh, F6 move, F7 mkdir, F8 trash, F9 information, F10 MCD, and F12 menu.
 **F11 is unbound.** Alt+1 and Alt+2 set local columns; Alt+3/4/5/6 are
 unbound. SFTP mode fixes the layout to two panes. Alt+N/E/S/T sort by
-name/extension/size/modified; Alt+- reverses sorting. Ctrl+R also refreshes.
+name, extension, size, or modified time. Local, SFTP, and F9 directory listings
+sort directories and all symlinks together before other entries. Alt+- reverses
+the order within each group. Ctrl+R also refreshes.
 
 **F12 opens the command menu for the active pane**, including SSH/SFTP
 connect/disconnect, folder bookmarks, file operations, search, selection, sorting,
