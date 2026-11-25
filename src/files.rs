@@ -109,6 +109,7 @@ pub struct Entry {
     pub folded_name: String,
     pub directory: bool,
     pub link: bool,
+    pub dangling_link: bool,
     pub executable: bool,
     pub size_bytes: u64,
     pub modified: SystemTime,
@@ -167,6 +168,35 @@ pub fn current_directory() -> Result<PathBuf> {
     Ok(physical)
 }
 
+pub(crate) enum SymlinkTarget {
+    Directory,
+    Dangling,
+    Other,
+}
+
+pub(crate) fn symlink_target(path: &Path) -> Result<SymlinkTarget> {
+    logging::trace(Group::Navigation, "READ symlink target", path)?;
+    match fs::metadata(path) {
+        Ok(target) if target.is_dir() => Ok(SymlinkTarget::Directory),
+        Ok(_) => Ok(SymlinkTarget::Other),
+        Err(error)
+            if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                || error.raw_os_error() == Some(libc::ELOOP) =>
+        {
+            Ok(SymlinkTarget::Dangling)
+        }
+        Err(error) => {
+            // Preserve the existing non-navigable entry when its target cannot be read.
+            logging::trace(
+                Group::Navigation,
+                &format!("READ symlink target failed: {error}"),
+                path,
+            )?;
+            Ok(SymlinkTarget::Other)
+        }
+    }
+}
+
 pub fn list(
     path: &Path,
     hidden: bool,
@@ -197,16 +227,17 @@ pub fn list(
         if (!hidden && name.starts_with('.')) || !name.to_lowercase().contains(&pattern) {
             continue;
         }
-        let meta = fs::symlink_metadata(item.path())?;
+        let entry_path = item.path();
+        let meta = fs::symlink_metadata(&entry_path)?;
         let link = meta.is_symlink();
-        // A broken link is still an entry. Only follow links to identify navigable directories.
-        let directory = meta.is_dir() || (link && item.path().is_dir());
+        let target = link.then(|| symlink_target(&entry_path)).transpose()?;
         entries.push(Entry {
-            path: item.path(),
+            path: entry_path,
             folded_name: name.to_lowercase(),
             name,
-            directory,
+            directory: meta.is_dir() || matches!(target, Some(SymlinkTarget::Directory)),
             link,
+            dangling_link: matches!(target, Some(SymlinkTarget::Dangling)),
             executable: meta.permissions().mode() & 0o111 != 0,
             size_bytes: meta.len(),
             modified: meta.modified()?,
@@ -238,6 +269,7 @@ pub fn list(
                 folded_name: "..".into(),
                 directory: true,
                 link: false,
+                dangling_link: false,
                 executable: false,
                 size_bytes: 0,
                 modified: SystemTime::UNIX_EPOCH,

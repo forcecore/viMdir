@@ -20,7 +20,9 @@ pub fn entry_style(entry: &Entry) -> Style {
 }
 
 fn style(colors: &LsColors, entry: &Entry) -> Style {
-    let indicator = if entry.link {
+    let indicator = if entry.dangling_link {
+        Indicator::OrphanedSymbolicLink
+    } else if entry.link {
         Indicator::SymbolicLink
     } else if entry.directory {
         Indicator::Directory

@@ -1,7 +1,7 @@
 //! Bounded recursive filename discovery; display labels never replace operation paths.
 use crate::logging::{self, Group};
 use crate::{
-    files::{ENTRY_LIMIT, Entry},
+    files::{self, ENTRY_LIMIT, Entry, SymlinkTarget},
     remote::Remote,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -425,12 +425,16 @@ fn visit_local(
                     UNIX_EPOCH
                 }
             };
+            let link = metadata.is_symlink();
+            let dangling_link =
+                link && matches!(files::symlink_target(&path)?, SymlinkTarget::Dangling);
             reporter.hit(Entry {
                 path: path.clone(),
                 folded_name: name.to_lowercase(),
                 name,
                 directory: is_directory,
-                link: metadata.is_symlink(),
+                link,
+                dangling_link,
                 executable: metadata.permissions().mode() & 0o111 != 0,
                 size_bytes: metadata.len(),
                 modified,

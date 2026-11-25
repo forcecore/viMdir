@@ -22,6 +22,7 @@ FILE BROWSER COLORS
   Background / text   Terminal defaults; follows your terminal theme
   File colors         LS_COLORS, as used by ls --color; standard types if unset
   Listings            Same colors locally, over SSH, in find and F9 browsing
+  Dangling symlinks   LS_COLORS or color when set, otherwise ln
   Cursor / marks      Reverse video cursor; marked entries have * and bold text
 
 NORMAL / VISUAL

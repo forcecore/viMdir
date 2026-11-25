@@ -1,6 +1,6 @@
 //! OpenSSH owns authentication and bulk copies; this module coordinates remote jobs.
 use crate::bookmarks::Scope as BookmarkScope;
-use crate::files::{self, ENTRY_LIMIT, Entry, Listing, Sort};
+use crate::files::{self, ENTRY_LIMIT, Entry, Listing, Sort, SymlinkTarget};
 use crate::logging::{self, Group};
 use crate::preview::{self, Prepared};
 use anyhow::{Context, Result, ensure};
@@ -246,14 +246,31 @@ impl Remote {
                     reporter.issue(&child, &"SFTP server omitted file type")?;
                     continue;
                 };
-                let is_directory = kind.is_dir() && !kind.is_symlink();
+                let link = kind.is_symlink();
+                let is_directory = kind.is_dir() && !link;
                 if request.pattern.matches(child.strip_prefix(&request.root)?) {
+                    let dangling_link = if link {
+                        match self.symlink_target(&child).await {
+                            Ok(target) => matches!(target, SymlinkTarget::Dangling),
+                            Err(error) => {
+                                // Keep the find hit when optional color metadata is unavailable.
+                                self.trace(
+                                    &format!("READ SFTP symlink target failed: {error:#}"),
+                                    &child,
+                                )?;
+                                false
+                            }
+                        }
+                    } else {
+                        false
+                    };
                     reporter.hit(Entry {
                         path: child.clone(),
                         name: name.clone(),
                         folded_name: name.to_lowercase(),
                         directory: is_directory,
-                        link: kind.is_symlink(),
+                        link,
+                        dangling_link,
                         executable: metadata.permissions().is_some_and(|p| {
                             p.execute_by_owner() || p.execute_by_group() || p.execute_by_other()
                         }),
@@ -432,24 +449,18 @@ impl Remote {
                 let kind = meta.file_type().context("SFTP server omitted file type")?;
                 let entry_path = path.join(filename);
                 let link = kind.is_symlink();
-                let directory = if link {
-                    match self.sftp.fs().metadata(&entry_path).await {
-                        Ok(target) => target.file_type().is_some_and(|kind| kind.is_dir()),
-                        Err(openssh_sftp_client::Error::SftpError(
-                            openssh_sftp_client::error::SftpErrorKind::NoSuchFile,
-                            _,
-                        )) => false,
-                        Err(error) => return Err(error.into()),
-                    }
+                let target = if link {
+                    Some(self.symlink_target(&entry_path).await?)
                 } else {
-                    kind.is_dir()
+                    None
                 };
                 entries.push(Entry {
                     path: entry_path,
                     folded_name: name.to_lowercase(),
                     name,
-                    directory,
+                    directory: kind.is_dir() || matches!(target, Some(SymlinkTarget::Directory)),
                     link,
+                    dangling_link: matches!(target, Some(SymlinkTarget::Dangling)),
                     executable: meta.permissions().is_some_and(|p| {
                         p.execute_by_owner() || p.execute_by_group() || p.execute_by_other()
                     }),
@@ -486,6 +497,7 @@ impl Remote {
                         folded_name: "..".into(),
                         directory: true,
                         link: false,
+                        dangling_link: false,
                         executable: false,
                         size_bytes: 0,
                         modified: UNIX_EPOCH,
@@ -499,6 +511,24 @@ impl Remote {
                 limited,
             })
         })
+    }
+
+    async fn symlink_target(&self, path: &Path) -> Result<SymlinkTarget> {
+        self.trace("READ SFTP symlink target", path)?;
+        match tokio::time::timeout(Duration::from_secs(30), self.sftp.fs().metadata(path))
+            .await
+            .context("Remote symlink target read timed out")?
+        {
+            Ok(target) if target.file_type().is_some_and(|kind| kind.is_dir()) => {
+                Ok(SymlinkTarget::Directory)
+            }
+            Ok(_) => Ok(SymlinkTarget::Other),
+            Err(openssh_sftp_client::Error::SftpError(
+                openssh_sftp_client::error::SftpErrorKind::NoSuchFile,
+                _,
+            )) => Ok(SymlinkTarget::Dangling),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn job(self: &Arc<Self>, description: String, task: Task) -> Result<Job> {

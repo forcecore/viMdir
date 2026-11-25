@@ -8,6 +8,8 @@ The file browser uses your terminal's default foreground and background, so it
 follows themes such as Breeze and Solarized. File colors use `LS_COLORS`, as with
 `ls --color`: directories, links, executables, and configured filename suffixes
 share the same rules in local, SSH, recursive-find, and F9 destination listings.
+Dangling symlinks use the `or` color when configured and the ordinary `ln` color
+otherwise.
 When `LS_COLORS` is unset, standard file-type colors apply (blue directories,
 cyan links, green executables); ordinary files use the terminal foreground.
 Dotfiles receive no special color. Set `LS_COLORS` before launching vimdir;
