@@ -116,6 +116,33 @@ pub struct Entry {
     pub parent: bool,
 }
 
+impl Entry {
+    pub fn from_find_path(
+        path: PathBuf,
+        metadata: &fs::Metadata,
+        modified: SystemTime,
+    ) -> Result<Self> {
+        let name = path
+            .file_name()
+            .context("Find path has no filename")?
+            .to_string_lossy()
+            .into_owned();
+        let link = metadata.is_symlink();
+        Ok(Self {
+            folded_name: name.to_lowercase(),
+            name,
+            directory: metadata.is_dir(),
+            link,
+            dangling_link: link && matches!(symlink_target(&path)?, SymlinkTarget::Dangling),
+            executable: metadata.permissions().mode() & 0o111 != 0,
+            size_bytes: metadata.len(),
+            modified,
+            path,
+            parent: false,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sort {
     Name,

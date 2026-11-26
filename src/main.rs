@@ -12,6 +12,7 @@ mod logging;
 mod menu;
 mod preview;
 mod remote;
+mod shell_find;
 mod tree;
 mod ui;
 

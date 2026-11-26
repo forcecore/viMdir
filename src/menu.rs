@@ -159,7 +159,7 @@ impl Command {
             Self::Trash => ("Move to trash", "d / F8"),
             Self::View => ("View", "F3"),
             Self::ChangeDirectory => ("Change directory", ":cd"),
-            Self::Shell => ("Shell command", "!"),
+            Self::Shell => ("Shell command (fd/find results)", "!"),
             Self::Help => ("Help (keys, confirmations, colors, logging)", "F1"),
             Self::Quit => (
                 if context == Context::Local {

@@ -12,6 +12,7 @@ use crate::{
         Direction, Job as RemoteJob, Outcome, Overwrite, OverwriteChoice, Progress, Remote,
         SyncDialog, SyncRun, Task, Transfer,
     },
+    shell_find,
     tree::{Command as TreeCommand, Tree},
     ui,
 };
@@ -144,9 +145,10 @@ enum SearchDirection {
     Backward,
 }
 
-enum ReturnToBrowser {
+enum ReturnToBrowser<'a> {
     AfterEnter,
     Immediately { intro: Option<&'static str> },
+    Finder(&'a mut shell_find::Capture),
 }
 
 enum MoveAuthorization {
@@ -207,6 +209,7 @@ enum LoadKind {
     Forward,
     Search,
     Reveal(Entry),
+    ShellFind(shell_find::Results),
 }
 
 struct DirectorySnapshot {
@@ -221,8 +224,13 @@ struct DirectorySnapshot {
     reverse: bool,
 }
 
+enum FindQuery {
+    Glob(crate::find::Pattern),
+    Shell(String),
+}
+
 pub struct FindView {
-    pub pattern: crate::find::Pattern,
+    query: FindQuery,
     pub scan: Option<crate::find::Scan>,
     pub summary: crate::find::Summary,
     pub stopped: bool,
@@ -230,6 +238,15 @@ pub struct FindView {
     no_hits_pending: bool,
     resume_cursor: Option<PathBuf>,
     original: DirectorySnapshot,
+}
+
+impl FindView {
+    pub fn label(&self) -> &str {
+        match &self.query {
+            FindQuery::Glob(pattern) => &pattern.text,
+            FindQuery::Shell(command) => command,
+        }
+    }
 }
 
 struct SearchSnapshot {
@@ -344,8 +361,10 @@ impl App {
 
     fn refresh(&mut self) -> Result<()> {
         if let Some(view) = &self.recursive {
-            let pattern = view.pattern.clone();
-            return self.restart_find(pattern);
+            return match &view.query {
+                FindQuery::Glob(pattern) => self.restart_find(pattern.clone()),
+                FindQuery::Shell(_) => self.refresh_shell_find(),
+            };
         }
         let query = if self.search_results {
             self.search.clone()
@@ -514,6 +533,11 @@ impl App {
                     &self.status,
                     &load.path,
                 )?;
+                if let LoadKind::ShellFind(results) = load.kind {
+                    let status = std::mem::take(&mut self.status);
+                    self.show_shell_find(results);
+                    self.status = status;
+                }
                 return Ok(());
             }
         };
@@ -529,10 +553,14 @@ impl App {
             listing.entries.push(target.clone());
         }
         match load.kind {
-            LoadKind::Navigate | LoadKind::Back | LoadKind::Forward | LoadKind::Reveal(_) => {
+            LoadKind::Navigate
+            | LoadKind::Back
+            | LoadKind::Forward
+            | LoadKind::Reveal(_)
+            | LoadKind::ShellFind(_) => {
                 let old = std::mem::replace(&mut self.cwd, listing.path.clone());
                 match &load.kind {
-                    LoadKind::Navigate | LoadKind::Reveal(_) => {
+                    LoadKind::Navigate | LoadKind::Reveal(_) | LoadKind::ShellFind(_) => {
                         self.back.push(old.clone());
                         self.forward.clear();
                     }
@@ -582,6 +610,9 @@ impl App {
         self.cwd = listing.path;
         self.entries = listing.entries;
         self.limited = listing.limited;
+        if let LoadKind::ShellFind(results) = load.kind {
+            self.show_shell_find(results);
+        }
         Ok(())
     }
 
@@ -646,7 +677,9 @@ impl App {
         };
         let hint = match action {
             Action::Shell => format!(
-                "$@ files · $1 first file · no quotes needed · {} {}",
+                "$@ files · $1 first file · no quotes needed · {} {}\n\
+                 Tip: Try fd '\\.rs$' or find . -name '*.rs'\n\
+                 Results open in Vimdir. Ctrl+C keeps partial hits.",
                 self.pending.len(),
                 if self.pending.len() == 1 {
                     "path"
@@ -1220,7 +1253,11 @@ impl App {
 
         // Vimdir macros are literal replacements, not a shell syntax parser.
         // Paths still travel separately as positional arguments, never as code.
-        let text = text.replace("$@", "\"$@\"").replace("$1", "\"$1\"");
+        let mut capture = shell_find::Capture::new(text, &self.cwd);
+        let mut text = text.replace("$@", "\"$@\"").replace("$1", "\"$1\"");
+        if let Some(capture) = &capture {
+            text = capture.shell_text(text);
+        }
         let handoff = files::temp_dir()?.join(format!(
             "vimdir-shell-{}-{}.shell-cwd",
             std::process::id(),
@@ -1277,13 +1314,29 @@ eval "$vimdir_shell_command""#;
             command.env("VIMDIR_PREVIOUS_CWD", previous);
         }
         logging::trace(Group::App, "RUN shell command in", &self.cwd)?;
-        let execution = self.external(terminal, &mut command);
+        let execution = if let Some(capture) = &mut capture {
+            self.run_external(terminal, &mut command, ReturnToBrowser::Finder(capture))
+                .map(Some)
+        } else {
+            self.external(terminal, &mut command).map(|()| None)
+        };
         logging::trace(Group::App, "READ shell cwd handoff", &handoff)?;
         let destination = fs::read(&handoff);
         // Clean up even if launching the shell or reading the handoff failed.
         logging::trace(Group::App, "REMOVE shell cwd handoff", &handoff)?;
         fs::remove_file(&handoff)?;
         let mut destination = destination?;
+        if let Some(capture) = capture {
+            let results = capture.finish(execution?.context("Finder exit status missing")?)?;
+            if destination.pop() == Some(b'\n') {
+                let destination = PathBuf::from(std::ffi::OsString::from_vec(destination));
+                if destination != self.cwd {
+                    return self.load(destination, LoadKind::ShellFind(results), String::new());
+                }
+            }
+            self.show_shell_find(results);
+            return Ok(());
+        }
         if destination.is_empty() {
             execution?;
             bail!(
@@ -1297,7 +1350,7 @@ eval "$vimdir_shell_command""#;
         if destination != self.cwd {
             self.navigate(destination)?;
         }
-        execution
+        execution.map(|_| ())
     }
 
     fn external(&mut self, terminal: &mut Screen, command: &mut Command) -> Result<()> {
@@ -1312,9 +1365,13 @@ eval "$vimdir_shell_command""#;
         &mut self,
         terminal: &mut Screen,
         command: &mut Command,
-        return_to: ReturnToBrowser,
+        mut return_to: ReturnToBrowser<'_>,
     ) -> Result<ExitStatus> {
         let local_directory = self.local_cwd().to_path_buf();
+        let interrupt = match return_to {
+            ReturnToBrowser::Finder(_) => Some(shell_find::InterruptGuard::install()?),
+            _ => None,
+        };
         disable_raw_mode()?;
         execute!(io::stdout(), LeaveAlternateScreen)?;
         let result = (|| {
@@ -1324,11 +1381,14 @@ eval "$vimdir_shell_command""#;
             }
             command
                 .current_dir(&local_directory)
-                .env("PWD", &local_directory)
-                .status()
+                .env("PWD", &local_directory);
+            match &mut return_to {
+                ReturnToBrowser::Finder(capture) => capture.run(command),
+                _ => Ok(command.status()?),
+            }
         })();
-        let pause = match return_to {
-            ReturnToBrowser::Immediately { .. } => Ok(()),
+        let pause = match &mut return_to {
+            ReturnToBrowser::Finder(_) | ReturnToBrowser::Immediately { .. } => Ok(()),
             ReturnToBrowser::AfterEnter => (|| -> io::Result<()> {
                 eprint!("\nPress Enter to return to vimdir...");
                 io::stderr().flush()?;
@@ -1347,6 +1407,12 @@ eval "$vimdir_shell_command""#;
         restore?;
         pause?;
         let status = result?;
+        if let ReturnToBrowser::Finder(capture) = return_to {
+            if interrupt.is_some_and(|guard| guard.interrupted()) {
+                capture.interrupt();
+            }
+            return Ok(status);
+        }
         self.refresh()?;
         Ok(status)
     }
@@ -2887,7 +2953,7 @@ pub fn run() -> Result<()> {
         }
         if arg == "--help" || arg == "-h" {
             println!(
-                "vimdir [DIRECTORY] [--cwd-file FILE]\n\nModal terminal file manager. q closes remote (with confirmation), or exits locally.\nCtrl+Q / Alt+X exits to the local shell directory. F1 opens help in $PAGER / less.\n/ searches; :fd GLOB finds recursively; : opens commands; ! runs shell commands.\nm saves folder bookmarks; ' lists them. M / F6 moves files.\ns connects SFTP with recent-target history and Tab completion.\nSource shell/vimdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit.\n--print-temp-dir prints the validated private temporary directory and exits."
+                "vimdir [DIRECTORY] [--cwd-file FILE]\n\nModal terminal file manager. q closes remote (with confirmation), or exits locally.\nCtrl+Q / Alt+X exits to the local shell directory. F1 opens help in $PAGER / less.\n/ searches; :fd GLOB finds recursively; : opens commands; ! runs shell commands.\nIn !, fd/find stream output and open results. Ctrl+C keeps partial hits.\nm saves folder bookmarks; ' lists them. M / F6 moves files.\ns connects SFTP with recent-target history and Tab completion.\nSource shell/vimdir.sh to make navigation change your shell directory.\n--cwd-file writes the final directory only after a normal exit.\n--print-temp-dir prints the validated private temporary directory and exits."
             );
             return Ok(());
         }

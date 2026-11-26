@@ -272,7 +272,7 @@ in the archive dialog it appears only when the name field is focused.
 | `d` / Delete / F8 / Alt+D | Move current/marked entries to trash |
 | `D` / Shift+Delete | Permanently delete with explicit confirmation |
 | `.` / Ctrl+H / Alt+Z | Toggle hidden files |
-| `!` | Run a shell command in the displayed directory |
+| `!` | Run a shell command. For `fd` or `find`, Ctrl+C stops the command and opens partial results |
 | `:` | vimdir command input: `cd`, `mkdir`, `q` only |
 | `q` / `:q` | Confirm closing an open remote connection; otherwise exit to shell |
 | Ctrl+Q / Alt+X | Exit vimdir to the local shell directory |
@@ -410,6 +410,8 @@ identity are preserved. A new `:fd` query starts with no result marks. Esc clear
 result marks/search first; with neither present, it restores the original
 directory view, cursor, marks, and columns. Recursive find is not available
 inside the F9 destination browser.
+
+The same view also opens for [shell finder results](#run-fd-or-find-from-the-shell-dialog).
 
 Results are capped at **5,000 hits** and labeled **Find LIMIT 5000**, never complete.
 Stopped scans are partial; unreadable paths or traversal limits produce
@@ -789,13 +791,26 @@ or fails to launch. Errors and file information still use small internal dialogs
 
 F4 uses `$EDITOR` as an executable path (no embedded arguments), defaulting to
 `vi`. Shell commands run under `$SHELL -c` (Bash, Zsh, or a POSIX shell) in the displayed
-directory; press Enter after they finish to return. Their final working directory
+directory; most commands wait for Enter after they finish. Finder commands open
+their result view automatically. The shell's final working directory
 is passed back to vimdir, so `cd /`, `cd ..`, `cd "a directory"`, `cd`, and `cd -`
 update the browser and the directory returned to your shell on exit. Compound
 commands also report their final directory, including when the last command fails.
 A subshell such as `(cd /)` does not change the command shell's directory.
 `exec` replaces the command shell and bypasses its directory handoff. Executables are not launched by Enter: use
 the shell-command dialog when you want to run one.
+
+### Run `fd` or `find` from the shell dialog
+
+In a local pane, press `!`, type `fd '\.rs$'` or `find . -name '*.rs'`, and press
+Enter. The command streams its output to the terminal, then Vimdir opens the
+printed paths in the same results view as `:fd`. If the search is taking too long,
+press **Ctrl+C** to stop it and browse the results collected so far.
+
+Vimdir captures stdout from commands beginning with `fd`, `fdfind`, or `find`.
+Use `fd -0` or `find ... -print0` for filenames containing newlines. Vimdir uses
+`stdbuf` to stream GNU `find` output. F5 updates metadata and removes missing paths
+from the captured results without rerunning the command.
 
 ### Filenames in shell commands
 

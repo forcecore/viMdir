@@ -1,7 +1,7 @@
 //! Bounded recursive filename discovery; display labels never replace operation paths.
 use crate::logging::{self, Group};
 use crate::{
-    files::{self, ENTRY_LIMIT, Entry, SymlinkTarget},
+    files::{ENTRY_LIMIT, Entry},
     remote::Remote,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -16,8 +16,8 @@ use std::{
 };
 
 const MAX_DEPTH: usize = 512;
-const ISSUE_SAMPLES: usize = 32;
-const MAX_PATH_BYTES: usize = 4096;
+pub(crate) const ISSUE_SAMPLES: usize = 32;
+pub(crate) const MAX_PATH_BYTES: usize = 4096;
 
 #[derive(Clone)]
 enum Token {
@@ -417,7 +417,6 @@ fn visit_local(
         };
         let is_directory = metadata.is_dir();
         if request.pattern.matches(path.strip_prefix(&request.root)?) {
-            use std::os::unix::fs::PermissionsExt;
             let modified = match metadata.modified() {
                 Ok(modified) => modified,
                 Err(error) => {
@@ -425,21 +424,7 @@ fn visit_local(
                     UNIX_EPOCH
                 }
             };
-            let link = metadata.is_symlink();
-            let dangling_link =
-                link && matches!(files::symlink_target(&path)?, SymlinkTarget::Dangling);
-            reporter.hit(Entry {
-                path: path.clone(),
-                folded_name: name.to_lowercase(),
-                name,
-                directory: is_directory,
-                link,
-                dangling_link,
-                executable: metadata.permissions().mode() & 0o111 != 0,
-                size_bytes: metadata.len(),
-                modified,
-                parent: false,
-            });
+            reporter.hit(Entry::from_find_path(path.clone(), &metadata, modified)?);
         }
         if is_directory {
             visit_local(request, &path, depth + 1, reporter)?;

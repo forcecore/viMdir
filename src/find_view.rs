@@ -1,6 +1,6 @@
 //! Recursive result lifecycle, separate from ordinary directory search.
 use super::*;
-use crate::find::{Event as FindEvent, Pattern, Scan, Summary};
+use crate::find::{Event as FindEvent, ISSUE_SAMPLES, Pattern, Scan, Summary};
 
 impl App {
     pub(super) fn find_scanning(&self) -> bool {
@@ -26,6 +26,12 @@ impl App {
             hidden: self.hidden,
             remote: self.remote.clone(),
         })?;
+        self.open_find(FindQuery::Glob(pattern), Some(scan));
+        Ok(())
+    }
+
+    fn open_find(&mut self, query: FindQuery, scan: Option<Scan>) {
+        self.restore_find();
         self.reader.cancel();
         self.loading = None;
         self.visual = None;
@@ -42,8 +48,8 @@ impl App {
             reverse: self.reverse,
         };
         self.recursive = Some(FindView {
-            pattern,
-            scan: Some(scan),
+            query,
+            scan,
             summary: Summary::default(),
             stopped: false,
             horizontal: 0,
@@ -58,7 +64,6 @@ impl App {
         self.limited = false;
         self.search_results = false;
         self.status.clear();
-        Ok(())
     }
 
     pub(super) fn restart_find(&mut self, pattern: Pattern) -> Result<()> {
@@ -80,7 +85,7 @@ impl App {
             hidden: self.hidden,
             remote: self.remote.clone(),
         })?;
-        view.pattern = pattern;
+        view.query = FindQuery::Glob(pattern);
         view.scan = Some(scan);
         view.summary = Summary::default();
         view.stopped = false;
@@ -89,6 +94,57 @@ impl App {
         self.cursor = 0;
         self.visual = None;
         self.status.clear();
+        Ok(())
+    }
+
+    pub(super) fn show_shell_find(&mut self, results: shell_find::Results) {
+        self.open_find(FindQuery::Shell(results.command), None);
+        self.entries = results.entries;
+        let view = self.recursive.as_mut().expect("opened find view");
+        view.stopped = results.interrupted;
+        view.no_hits_pending = self.entries.is_empty()
+            && results.summary.errors == 0
+            && !results.summary.limited
+            && !results.interrupted;
+        view.summary = results.summary;
+        self.sort_find_hits();
+        self.present_find_notice();
+    }
+
+    pub(super) fn refresh_shell_find(&mut self) -> Result<()> {
+        let view = self.recursive.as_mut().context("Find view missing")?;
+        let mut refreshed = Vec::with_capacity(self.entries.len());
+        view.resume_cursor = self
+            .entries
+            .get(self.cursor)
+            .map(|entry| entry.path.clone());
+        for entry in &self.entries {
+            match shell_find::read_entry(&entry.path) {
+                Ok(entry) => refreshed.push(entry),
+                Err(error)
+                    if error.downcast_ref::<io::Error>().is_some_and(|err| {
+                        matches!(
+                            err.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        )
+                    }) => {} // A completed file action can remove a captured path.
+                Err(error) => {
+                    logging::error(
+                        Group::Navigation,
+                        &format!("[VIMDIR-15] {error:#}"),
+                        &entry.path,
+                    )?;
+                    view.summary.errors += 1;
+                    if view.summary.issues.len() < ISSUE_SAMPLES {
+                        view.summary
+                            .issues
+                            .push(format!("{}: {error:#}", entry.path.display()));
+                    }
+                }
+            }
+        }
+        self.entries = refreshed;
+        self.sort_find_hits();
         Ok(())
     }
 
@@ -217,6 +273,8 @@ impl App {
     pub(super) fn find_status(&self, view: &FindView) -> String {
         let phase = if view.scan.is_some() {
             "Find scanning · Esc stops"
+        } else if view.stopped && view.summary.limited {
+            "Find stopped · LIMIT 5000 · partial results"
         } else if view.stopped {
             "Find stopped · partial results"
         } else if view.summary.limited {

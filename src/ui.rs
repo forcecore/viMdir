@@ -62,6 +62,8 @@ FILES AND COMMANDS
   F10                 MCD tree
   F12                 Command menu for the active local or remote pane
   !                   Run shell command; final cwd returns to vimdir
+                      Try fd '\\.rs$' or find . -name '*.rs' in the ! dialog
+                      Output streams live. Ctrl+C stops and keeps partial hits
   :                   vimdir commands: cd [PATH], mkdir NAME, fd GLOB, ssh DEST, rsync, q
   q / :q              Close remote if connected; otherwise exit to shell*
   Ctrl+Q / Alt+X      Exit vimdir to the local directory*
@@ -128,6 +130,12 @@ RECURSIVE FIND (local / SSH)
   F12 Find errors     Show failed paths; details also appear in the operation log
   Bounds              512 levels, 4096-byte paths; no gitignore filtering
   F9 chooser          Recursive find is not available inside destination browsing
+
+SHELL FINDERS (local)
+  ! then Enter        Run fd, fdfind, or find with your usual options
+                      Printed paths open in the same view as :fd results
+  Ctrl+C              Stop the command and open the paths collected so far
+  F5                  Refresh captured paths and remove missing entries
 
 INPUT
   Text cursor         Visible in the active edit field, including search fields
@@ -341,7 +349,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let path = if let Some(view) = &app.recursive {
         format!(
             " Find {} under {}{}",
-            view.pattern.text.escape_debug(),
+            view.label().escape_debug(),
             app.remote
                 .as_ref()
                 .map(|remote| format!("{}:", remote.host))
@@ -831,6 +839,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             }
             Modal::Tree { tree, purpose } => draw_tree(frame, tree, purpose),
             Modal::Input(input) => {
+                let hint_height = input.hint.lines().count().max(1) as u16;
                 let bookmark_height = if input.bookmarks.is_empty() {
                     0
                 } else {
@@ -839,7 +848,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 let popup = centered(
                     area,
                     area.width.saturating_sub(8).min(100),
-                    (7 + bookmark_height).min(area.height.saturating_sub(2)),
+                    (6 + hint_height + bookmark_height).min(area.height.saturating_sub(2)),
                 );
                 frame.render_widget(Clear, popup);
                 let block = Block::default()
@@ -853,7 +862,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     Constraint::Length(1),
                     Constraint::Length(1),
                     Constraint::Length(1),
-                    Constraint::Length(1),
+                    Constraint::Length(hint_height),
                     Constraint::Min(0),
                 ])
                 .split(inner);
@@ -1250,6 +1259,11 @@ fn draw_find_entries(frame: &mut Frame, area: Rect, app: &mut App, cursor_style:
             }
         };
         let path = entry.path.strip_prefix(&app.cwd).unwrap_or(&entry.path);
+        let path = if path.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            path
+        };
         let label = format!(
             "{}{}",
             path.display().to_string().escape_debug(),
