@@ -1,21 +1,24 @@
 # vimdir
 
-A Linux terminal file manager inspired by MDIR III: one directory
-spread across columns, Vim-style modes, and keyboard file commands. Written from
-scratch in Rust; `dos/` and `linm/` are references, not build dependencies.
+English · [한국어](README.ko.md) · [Quick start](INSTALL.md)
 
-The file browser uses your terminal's default foreground and background, so it
-follows themes such as Breeze and Solarized. File colors use `LS_COLORS`, as with
-`ls --color`: directories, links, executables, and configured filename suffixes
-share the same rules in local, SSH, recursive-find, and F9 destination listings.
-Dangling symlinks use the `or` color when configured and the ordinary `ln` color
-otherwise.
-When `LS_COLORS` is unset, standard file-type colors apply (blue directories,
-cyan links, green executables); ordinary files use the terminal foreground.
-Dotfiles receive no special color. Set `LS_COLORS` before launching vimdir;
-explicit colors in that variable take precedence over terminal defaults.
-The cursor uses reverse video; marked entries retain their file colors with a
-`*` indicator and bold text. Dialog, menu, and status-bar palettes are unchanged.
+A simple Linux terminal file manager for anyone who misses MDIR III. Vimdir
+brings MDIR-style browsing and Vim keys together in an application written in Rust.
+
+## Why Vimdir?
+
+- **Simple to install.** Use the `vimdir` binary and source `vimdir.sh` in Bash
+  or Zsh. The shell script lets you exit directly into the directory you browsed.
+- **Vim keys.** Move with `hjkl`, jump with `gg` and `G`, search with `/`, and
+  select a range with `v`.
+  `m` to bookmark directories!
+- **Easy to pick up.** Coming from `vifm` or another terminal file manager?
+  The screen shows common shortcuts, and F12 lists the available commands and
+  their keys for the active pane. Highlight a command and press Enter to run it.
+- **One directory at a time.** Simplistic approached used by Dolphi and Thunar.
+  We don't need Midnight Commander's dual panes all the time!
+- **SFTP and rsync.** Browse and transfer files over SFTP, and preview or run
+  rsync synchronization between local and remote directories.
 
 ## Install a release
 
@@ -35,7 +38,8 @@ export PATH="$HOME/.local/bin:$PATH"
 source "$HOME/.local/share/vimdir/vimdir.sh"
 ```
 
-The README, license, and `config.example.yaml` are in `~/.local/share/vimdir/`.
+The English and Korean READMEs and installation guides, license, and
+`config.example.yaml` are in `~/.local/share/vimdir/`.
 To customize the viewer configuration, copy the example to
 `${XDG_CONFIG_HOME:-$HOME/.config}/vimdir/config.yaml` and edit it.
 See the external programs below for optional features.
@@ -313,6 +317,21 @@ Enter runs the highlighted command, and Esc or F12 closes the menu.
 In text inputs, Ctrl+U clears, Backspace edits, Enter accepts, and Esc cancels.
 Paths support `~` and `~/`. Some terminals intercept Alt shortcuts; the Normal
 mode and function-key bindings provide alternatives.
+
+### File browser colors
+
+The file browser uses your terminal's default foreground and background, so it
+follows themes such as Breeze and Solarized. File colors use `LS_COLORS`, as with
+`ls --color`: directories, links, executables, and configured filename suffixes
+share the same rules in local, SSH, recursive-find, and F9 destination listings.
+Dangling symlinks use the `or` color when configured and the ordinary `ln` color
+otherwise.
+When `LS_COLORS` is unset, standard file-type colors apply (blue directories,
+cyan links, green executables); ordinary files use the terminal foreground.
+Dotfiles receive no special color. Set `LS_COLORS` before launching vimdir;
+explicit colors in that variable take precedence over terminal defaults.
+The cursor uses reverse video; marked entries retain their file colors with a
+`*` indicator and bold text. Dialog, menu, and status-bar palettes are unchanged.
 
 ### Directory bookmarks
 
@@ -1165,3 +1184,4 @@ source payloads and the absence of an archive provide negative controls.
 
 The new Rust code is MIT licensed. The supplied MDIR binaries/documentation and
 LinM retain their own licenses; this project's license does not relicense them.
+`dos/` and `linm/` contain reference material.

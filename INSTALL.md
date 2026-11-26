@@ -1,18 +1,22 @@
 # Quick Start
 
+English · [한국어](INSTALL.ko.md)
+
 Install a Vimdir release archive into `~/.local` on Linux.
 
 ## 1. Extract
 
+Replace `/path/to/vimdir-RELEASE.tar.gz` with the path to the release archive for your system.
+
 ```sh
 mkdir -p "$HOME/.local"
-tar -xzf vimdir-2026.11.26-x86_64-unknown-linux-gnu.tar.gz --strip-components=1 -C "$HOME/.local"
+tar -xzf /path/to/vimdir-RELEASE.tar.gz --strip-components=1 -C "$HOME/.local"
 ```
 
 This installs:
 
 - `~/.local/bin/vimdir`
-- `~/.local/share/vimdir/{vimdir.sh,README.md,config.example.yaml,LICENSE}`
+- `~/.local/share/vimdir/{vimdir.sh,README.md,README.ko.md,INSTALL.md,INSTALL.ko.md,config.example.yaml,LICENSE}`
 
 ## 2. Enable the shell integration
 
