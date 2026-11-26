@@ -40,12 +40,13 @@ The version starts with the build machine's local date (`YYYY.mm.dd`). For the
 same target, keep earlier archives in the output directory so subsequent builds
 that day get `-rev2`, `-rev3`, and so on. The script preserves existing archives.
 
-The archive contains `bin/vimdir` and
-`share/vimdir/{vimdir.sh,README.md,config.example.yaml,LICENSE}`, relative to the
-install prefix. The default install location is `~/.local`. For another prefix,
-such as `~/opt/vimdir`, add that prefix's `bin/` to `PATH` and source its
-`share/vimdir/vimdir.sh`. To smoke-test a release, do this from a temporary
-extraction directory and run `vimdir --help` in Bash and Zsh. See the
+The archive extracts into one folder named after the archive without `.tar.gz`.
+That folder contains `bin/vimdir` and
+`share/vimdir/{vimdir.sh,README.md,config.example.yaml,LICENSE}`. Use
+`--strip-components=1` to extract its contents into the install prefix. The
+default install location is `~/.local`. Add the prefix's `bin/` to `PATH` and
+source its `share/vimdir/vimdir.sh`. To smoke-test a release, use a temporary
+install prefix and run `vimdir --help` in Bash and Zsh. See the
 [README](README.md#install-a-release) for shell startup setup.
 
 ## Coding Style & Naming Conventions

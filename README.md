@@ -19,11 +19,13 @@ The cursor uses reverse video; marked entries retain their file colors with a
 
 ## Install a release
 
-Extract the Linux archive for your platform into `~/.local`:
+The Linux archive for your platform extracts into a single folder named after
+the archive, without `.tar.gz`. To install its contents into `~/.local`, strip
+that outer folder during extraction.
 
 ```sh
 mkdir -p "$HOME/.local"
-tar -xzf /path/to/vimdir-RELEASE.tar.gz -C "$HOME/.local"
+tar -xzf /path/to/vimdir-RELEASE.tar.gz --strip-components=1 -C "$HOME/.local"
 ```
 
 Add these lines to `~/.bashrc` or `~/.zshrc`, then open a new shell:
@@ -40,11 +42,11 @@ See the external programs below for optional features.
 
 ### Example: install under `~/opt/vimdir`
 
-Extract the archive into the custom prefix:
+Extract the archive contents into the custom prefix.
 
 ```sh
 mkdir -p "$HOME/opt/vimdir"
-tar -xzf /path/to/vimdir-RELEASE.tar.gz -C "$HOME/opt/vimdir"
+tar -xzf /path/to/vimdir-RELEASE.tar.gz --strip-components=1 -C "$HOME/opt/vimdir"
 ```
 
 Add these lines to `~/.bashrc` or `~/.zshrc` for this install:

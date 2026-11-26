@@ -26,12 +26,10 @@ cargo build --release --locked --bin vimdir --target "$target" --target-dir "$re
 staging=$(mktemp -d -- "$output/.vimdir-release.XXXXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 trap 'exit 1' HUP INT TERM
-install -Dm755 -- "$repo/target/$target/release/vimdir" "$staging/bin/vimdir"
-install -Dm644 -t "$staging/share/vimdir" -- \
+install -Dm755 -- "$repo/target/$target/release/vimdir" "$staging/vimdir/bin/vimdir"
+install -Dm644 -t "$staging/vimdir/share/vimdir" -- \
     "$repo/shell/vimdir.sh" "$repo/README.md" "$repo/config.example.yaml" "$repo/LICENSE"
 archive=$staging/vimdir.tar.gz
-tar -czf "$archive" -C "$staging" bin share
-chmod 644 -- "$archive"
 
 day=$(date +%Y.%m.%d)
 revision=1
@@ -40,9 +38,12 @@ while :; do
     if (( revision > 1 )); then
         version=$day-rev$revision
     fi
-    destination=$output/vimdir-$version-$target.tar.gz
+    release=vimdir-$version-$target
+    destination=$output/$release.tar.gz
     # Publish the complete archive atomically. ln never overwrites another release.
     if [[ ! -e $destination && ! -L $destination ]]; then
+        tar -czf "$archive" -C "$staging" --transform "s|^vimdir|$release|" vimdir
+        chmod 644 -- "$archive"
         if ln -T -- "$archive" "$destination" 2>/dev/null; then
             printf 'Created %s\n' "$destination"
             exit 0
