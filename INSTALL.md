@@ -1,0 +1,60 @@
+# Quick Start
+
+Install a Vimdir release archive into `~/.local` on Linux.
+
+## 1. Extract
+
+```sh
+mkdir -p "$HOME/.local"
+tar -xzf vimdir-2026.11.26-x86_64-unknown-linux-gnu.tar.gz --strip-components=1 -C "$HOME/.local"
+```
+
+This installs:
+
+- `~/.local/bin/vimdir`
+- `~/.local/share/vimdir/{vimdir.sh,README.md,config.example.yaml,LICENSE}`
+
+## 2. Enable the shell integration
+
+Add these lines to `~/.bashrc` or `~/.zshrc`:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+source "$HOME/.local/share/vimdir/vimdir.sh"
+```
+
+Open a new shell, then check the install:
+
+```sh
+vimdir --help
+```
+
+## 3. Run
+
+```sh
+vimdir
+```
+
+Browse to a directory and press **q** to quit. Your shell changes to that directory.
+Press **F1** for help and **F12** for the command menu.
+
+## Optional
+
+- Viewer config: copy `~/.local/share/vimdir/config.example.yaml` to
+  `${XDG_CONFIG_HOME:-$HOME/.config}/vimdir/config.yaml` and edit it.
+- Runtime tools: `less` (view/help), `gio` (trash), `ark` (extract/compress),
+  `ssh`/`scp`/`rsync`/`gzip` (SFTP features), and `file` (F9 info). See
+  [External programs](README.md#external-programs).
+
+## Other prefixes
+
+To install under another prefix, such as `~/opt/vimdir`, replace `$HOME/.local`
+with that prefix in steps 1 and 2.
+
+## Build a release yourself
+
+```sh
+./scripts/release.sh   # writes target/dist/vimdir-<version>-<rust-target>.tar.gz
+```
+
+See the [README](README.md#install-a-release) for full details.
