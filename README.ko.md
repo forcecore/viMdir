@@ -5,6 +5,8 @@
 Vimdir는 MDIR III가 그리운 분을 위한 간단한 Linux 터미널 파일 관리자입니다.
 MDIR 방식의 탐색과 Vim 키를 한곳에 담았으며 Rust로 구현했습니다.
 
+![Vimdir 스크린샷](imgs/vimdir.png)
+
 ## Vimdir를 쓰는 이유
 
 - **간단한 설치.** 실행 파일 `vimdir` 하나와 Bash 또는 Zsh에서 불러오는

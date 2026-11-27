@@ -42,7 +42,7 @@ that day get `-rev2`, `-rev3`, and so on. The script preserves existing archives
 
 The archive extracts into one folder named after the archive without `.tar.gz`.
 That folder contains `bin/vimdir` and
-`share/vimdir/{vimdir.sh,README.md,README.ko.md,INSTALL.md,INSTALL.ko.md,config.example.yaml,LICENSE}`. Use
+`share/vimdir/{vimdir.sh,README.md,README.ko.md,INSTALL.md,INSTALL.ko.md,config.example.yaml,LICENSE,imgs/vimdir.png}`. Use
 `--strip-components=1` to extract its contents into the install prefix. The
 default install location is `~/.local`. Add the prefix's `bin/` to `PATH` and
 source its `share/vimdir/vimdir.sh`. To smoke-test a release, use a temporary

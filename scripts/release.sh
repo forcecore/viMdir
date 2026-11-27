@@ -30,6 +30,7 @@ install -Dm755 -- "$repo/target/$target/release/vimdir" "$staging/vimdir/bin/vim
 install -Dm644 -t "$staging/vimdir/share/vimdir" -- \
     "$repo/shell/vimdir.sh" "$repo/README.md" "$repo/README.ko.md" \
     "$repo/INSTALL.md" "$repo/INSTALL.ko.md" "$repo/config.example.yaml" "$repo/LICENSE"
+install -Dm644 -t "$staging/vimdir/share/vimdir/imgs" -- "$repo/imgs/vimdir.png"
 archive=$staging/vimdir.tar.gz
 
 day=$(date +%Y.%m.%d)

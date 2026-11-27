@@ -16,7 +16,7 @@ tar -xzf /path/to/vimdir-RELEASE.tar.gz --strip-components=1 -C "$HOME/.local"
 This installs:
 
 - `~/.local/bin/vimdir`
-- `~/.local/share/vimdir/{vimdir.sh,README.md,README.ko.md,INSTALL.md,INSTALL.ko.md,config.example.yaml,LICENSE}`
+- `~/.local/share/vimdir/{vimdir.sh,README.md,README.ko.md,INSTALL.md,INSTALL.ko.md,config.example.yaml,LICENSE,imgs/vimdir.png}`
 
 ## 2. Enable the shell integration
 

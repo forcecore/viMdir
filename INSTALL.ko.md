@@ -14,7 +14,7 @@ tar -xzf /path/to/vimdir-RELEASE.tar.gz --strip-components=1 -C "$HOME/.local"
 ```
 
 실행 파일은 `~/.local/bin/vimdir`에 설치됩니다. 셸 스크립트, 영문·한글 README와
-설치 안내서, 예제 설정 및 라이선스는 `~/.local/share/vimdir/`에 설치됩니다.
+설치 안내서, 스크린샷, 예제 설정 및 라이선스는 `~/.local/share/vimdir/`에 설치됩니다.
 
 ## 2. 셸 연동 설정하기
 

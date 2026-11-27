@@ -5,6 +5,8 @@ English · [한국어](README.ko.md) · [Quick start](INSTALL.md)
 A simple Linux terminal file manager for anyone who misses MDIR III. Vimdir
 brings MDIR-style browsing and Vim keys together in an application written in Rust.
 
+![Vimdir screenshot](imgs/vimdir.png)
+
 ## Why Vimdir?
 
 - **Simple to install.** Use the `vimdir` binary and source `vimdir.sh` in Bash
@@ -15,7 +17,7 @@ brings MDIR-style browsing and Vim keys together in an application written in Ru
 - **Easy to pick up.** Coming from `vifm` or another terminal file manager?
   The screen shows common shortcuts, and F12 lists the available commands and
   their keys for the active pane. Highlight a command and press Enter to run it.
-- **One directory at a time.** Simplistic approached used by Dolphi and Thunar.
+- **One directory at a time.** Simple approached used by Dolphin and Thunar.
   We don't need Midnight Commander's dual panes all the time!
 - **SFTP and rsync.** Browse and transfer files over SFTP, and preview or run
   rsync synchronization between local and remote directories.
