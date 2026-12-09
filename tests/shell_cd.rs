@@ -3538,8 +3538,7 @@ fn shell_filename_arguments_cover_marks_copy_first_path_and_cancellation() -> Re
 }
 
 #[test]
-fn extract_shortcut_passes_ark_flags_and_selected_paths() -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+fn extraction_confirmation_preserves_marks_and_detects_top_level_items() -> Result<()> {
     let root = test_temp_dir()?.join(format!(
         "vd-extract-{}-{}",
         std::process::id(),
@@ -3548,172 +3547,113 @@ fn extract_shortcut_passes_ark_flags_and_selected_paths() -> Result<()> {
     eprintln!("Writing extraction shortcut fixtures {}", root.display());
     fs::create_dir(&root)?;
     let result = (|| -> Result<()> {
-        let bin = root.join("bin");
-        fs::create_dir(&bin)?;
-        let ark = bin.join("ark");
-        eprintln!("Writing controlled Ark executable {}", ark.display());
-        fs::write(
-            &ark,
-            r#"#!/bin/sh
-set -eu
-printf '%s\0' "$@" > "$ARK_RECORD/args"
-pwd -L > "$ARK_RECORD/cwd"
-printf 'ARK_RUNNING\n'
-IFS= read -r response
-if [ "$response" = cancel ]; then exit 9; fi
-printf 'extracted fixture' > "$ARK_RECORD/extracted.txt"
-"#,
-        )?;
-        fs::set_permissions(&ark, fs::Permissions::from_mode(0o700))?;
-        let search_path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
-            &std::env::var_os("PATH").context("PATH missing")?,
-        )))?;
-        for (index, case) in ["cursor", "marked", "cancel"].into_iter().enumerate() {
-            let browser = root.join(case);
-            fs::create_dir(&browser)?;
-            let alpha = browser.join("alpha ' $(touch PWNED) 한글.zip");
-            let bravo = browser.join("bravo archive.tar.gz");
-            let keep = browser.join("keep.zip");
-            fs::write(&alpha, b"alpha archive fixture")?;
-            fs::write(&bravo, b"bravo archive fixture")?;
-            fs::write(&keep, b"unselected negative control")?;
-            let marker = root.join(format!("cwd-{index}"));
-            let mut session = Session::launch_with_env(
-                "/bin/bash",
-                &browser,
-                &marker,
-                &search_path,
-                &[("ARK_RECORD", browser.as_os_str())],
-            )?;
-            session.terminal.write_all(b"/alpha\r")?;
-            if case == "marked" {
-                session.terminal.write_all(b" /bravo\r /keep\r")?;
-            }
-            for cancel in [
-                b"\r".as_slice(),
-                b"n\r",
-                b"\x1b",
-                b"yn\r",
-                b"y\x1b",
-                b"hh\r",
-                b"ll\r",
-                b"hl\r",
-            ] {
-                let start = session.output.len();
-                session.terminal.write_all(b"x")?;
-                session.wait_for(start, b"Extract confirmation")?;
-                session.wait_for(start, b"Input archive")?;
-                session.wait_for(start, b"Extract into:")?;
-                ensure!(
-                    !browser.join("args").exists() && !browser.join("extracted.txt").exists(),
-                    "Ark started before confirmation"
-                );
-                let screen = session.screen.screen().contents();
-                ensure!(
-                    screen.contains("Input archive") && screen.contains("Extract into:"),
-                    "Confirmation did not distinguish input archives from output folder: {screen}"
-                );
-                let start = session.output.len();
-                session.terminal.write_all(cancel)?;
-                // The previous cancellation status remains visible beneath the next dialog.
-                // Wait for the dialog to close before matching that repeated status text.
-                session.wait_for(start, b"[NORMAL]")?;
-                session.wait_for(start, b"Extraction cancelled")?;
-                ensure!(
-                    !browser.join("args").exists() && !browser.join("extracted.txt").exists(),
-                    "Cancelled confirmation invoked Ark"
-                );
-                if case == "marked" {
-                    ensure!(
-                        session.screen.screen().contents().contains("2 marked"),
-                        "Cancelled extraction cleared marks"
-                    );
-                }
-            }
+        let input = root.join("input");
+        let browser = root.join("browser");
+        fs::create_dir_all(input.join("folder"))?;
+        fs::create_dir(&browser)?;
+        fs::write(input.join("folder/nested.txt"), b"nested payload")?;
+        fs::write(input.join("loose.txt"), b"loose payload")?;
+        fs::write(input.join(".hidden"), b"hidden top-level entry")?;
+        let folder_archive = browser.join("alpha ' $(touch PWNED) 한글.tar.gz");
+        let multiple_archive = browser.join("bravo archive.tar.gz");
+        let keep = browser.join("keep.tar.gz");
+        for (archive, members) in [
+            (&folder_archive, vec!["folder"]),
+            (&multiple_archive, vec!["loose.txt", ".hidden"]),
+            (&keep, vec!["loose.txt"]),
+        ] {
+            eprintln!("Writing fixture archive {}", archive.display());
+            ensure!(
+                Command::new("tar")
+                    .current_dir(&input)
+                    .arg("-czf")
+                    .arg(archive)
+                    .args(members)
+                    .status()?
+                    .success(),
+                "Failed to create independent archive fixture"
+            );
+        }
+        let marker = root.join("cwd");
+        let mut session = Session::launch("/bin/bash", &browser, &marker)?;
+        session.terminal.write_all(b"/alpha\r /bravo\r /keep\r")?;
+        for cancel in [
+            b"\r".as_slice(),
+            b"n\r",
+            b"\x1b",
+            b"yn\r",
+            b"y\x1b",
+            b"hh\r",
+            b"ll\r",
+            b"hl\r",
+        ] {
             let start = session.output.len();
             session.terminal.write_all(b"x")?;
             session.wait_for(start, b"Extract confirmation")?;
-            session.terminal.write_all(match case {
-                "cursor" => b"h",
-                "marked" => b"l",
-                _ => b"y",
-            })?;
-            thread::sleep(Duration::from_millis(50));
-            session.pump()?;
             ensure!(
-                !browser.join("args").exists(),
-                "Selecting Yes executed before Enter"
+                session.screen.screen().contents().contains("Extract into:"),
+                "Confirmation did not distinguish inputs from the output directory"
             );
             let start = session.output.len();
-            session.terminal.write_all(b"\r")?;
-            session.wait_for(start, b"ARK_RUNNING")?;
-            eprintln!("Reading Ark arguments and cwd in {}", browser.display());
-            let args = fs::read(browser.join("args"))?;
-            let mut expected: Vec<u8> = b"--batch\0--autodestination\0--autosubfolder\0".to_vec();
-            expected.extend_from_slice(alpha.as_os_str().as_encoded_bytes());
-            expected.push(0);
-            if case == "marked" {
-                expected.extend_from_slice(bravo.as_os_str().as_encoded_bytes());
-                expected.push(0);
-            }
+            session.terminal.write_all(cancel)?;
+            session.wait_for(start, b"[NORMAL]")?;
+            session.wait_for(start, b"Extraction cancelled")?;
             ensure!(
-                args == expected,
-                "Ark received incorrect flags or paths for {case}"
-            );
-            ensure!(
-                fs::read(browser.join("cwd"))? == format!("{}\n", browser.display()).as_bytes(),
-                "Ark ran in wrong directory"
-            );
-            let start = session.output.len();
-            session.terminal.write_all(if case == "cancel" {
-                b"cancel\r"
-            } else {
-                b"finish\r"
-            })?;
-            if case == "cancel" {
-                session.wait_for(start, b"Operation failed")?;
-                let start = session.output.len();
-                session.terminal.write_all(b"\x1b")?;
-                session.wait_for(start, b"[NORMAL]")?;
-                ensure!(
-                    !browser.join("extracted.txt").exists(),
-                    "Cancelled Ark job extracted files"
-                );
-            } else {
-                session.wait_for(start, b"extracted.txt")?;
-                ensure!(
-                    !session.output[start..]
-                        .windows(b"Press Enter to return".len())
-                        .any(|w| w == b"Press Enter to return"),
-                    "Extraction required an extra Enter"
-                );
-                if case == "marked" {
-                    // The filename can arrive before the footer in the PTY stream.
-                    session.wait_for(start, b"2 marked")?;
-                    ensure!(
-                        session.screen.screen().contents().contains("2 marked"),
-                        "Extraction cleared marks"
-                    );
-                }
-            }
-            session.finish()?;
-            eprintln!(
-                "Reading unchanged archives {} {} {}",
-                alpha.display(),
-                bravo.display(),
-                keep.display()
-            );
-            ensure!(
-                fs::read(&alpha)? == b"alpha archive fixture"
-                    && fs::read(&bravo)? == b"bravo archive fixture"
-                    && fs::read(&keep)? == b"unselected negative control",
-                "Extraction changed archive sources"
-            );
-            ensure!(
-                !browser.join("PWNED").exists(),
-                "Archive filename was evaluated as shell code"
+                !browser.join("folder").exists() && !browser.join("bravo archive").exists(),
+                "Cancelled confirmation extracted data"
             );
         }
+        let start = session.output.len();
+        session.terminal.write_all(b"xl")?;
+        session.wait_for(start, b"Extract confirmation")?;
+        ensure!(
+            !browser.join("folder").exists(),
+            "Selecting Yes started extraction"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\r")?;
+        session.wait_for(start, b"Extraction complete")?;
+        session.wait_for(start, b"bravo archive")?;
+        ensure!(
+            session.screen.screen().contents().contains("2 marked"),
+            "Extraction cleared marks"
+        );
+        eprintln!("Reading extracted payloads in {}", browser.display());
+        ensure!(
+            fs::read(browser.join("folder/nested.txt"))? == b"nested payload"
+                && fs::read(browser.join("bravo archive/loose.txt"))? == b"loose payload"
+                && fs::read(browser.join("bravo archive/.hidden"))? == b"hidden top-level entry",
+            "Extraction did not preserve members and automatic folder placement"
+        );
+        ensure!(
+            !browser.join("loose.txt").exists()
+                && !browser.join("PWNED").exists()
+                && !browser.join("alpha ' $(touch PWNED) 한글").exists()
+                && !browser.join("keep").exists(),
+            "Extraction processed unselected data, evaluated a filename, or added a redundant folder"
+        );
+        for archive in [&folder_archive, &multiple_archive, &keep] {
+            ensure!(
+                archive.is_file(),
+                "Source archive was removed: {}",
+                archive.display()
+            );
+        }
+        let start = session.output.len();
+        session.terminal.write_all(b"xy\r")?;
+        session.wait_for(start, b"Archive operation failed")?;
+        ensure!(
+            fs::read(browser.join("folder/nested.txt"))? == b"nested payload",
+            "Conflicting extraction changed existing files"
+        );
+        let start = session.output.len();
+        session.terminal.write_all(b"\x1b")?;
+        session.wait_for(start, b"[NORMAL]")?;
+        session.finish()?;
+        ensure!(
+            fs::read_to_string(&marker)? == format!("{}\n", browser.display()),
+            "Extraction changed cwd"
+        );
         Ok(())
     })();
     eprintln!("Removing extraction shortcut fixtures {}", root.display());
@@ -3722,19 +3662,19 @@ printf 'extracted fixture' > "$ARK_RECORD/extracted.txt"
 }
 
 #[test]
-fn extract_shortcut_alerts_for_missing_ark_and_does_not_run_in_other_modes() -> Result<()> {
+fn extract_shortcut_alerts_for_missing_unzip_and_does_not_run_in_other_modes() -> Result<()> {
     use std::os::unix::fs::symlink;
     let root = test_temp_dir()?.join(format!(
-        "vd-no-ark-{}-{}",
+        "vd-no-unzip-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
-    eprintln!("Writing missing Ark fixtures {}", root.display());
+    eprintln!("Writing missing unzip fixtures {}", root.display());
     fs::create_dir(&root)?;
     let result = (|| -> Result<()> {
         let bin = root.join("bin");
         fs::create_dir(&bin)?;
-        // Keep shell-wrapper utilities, deliberately exclude every real Ark.
+        // Keep shell-wrapper utilities, deliberately exclude every real unzip.
         symlink("/usr/bin/mktemp", bin.join("mktemp"))?;
         symlink("/usr/bin/rm", bin.join("rm"))?;
         let source = root.join("archive.zip");
@@ -3746,7 +3686,11 @@ fn extract_shortcut_alerts_for_missing_ark_and_does_not_run_in_other_modes() -> 
         session.wait_for(start, b"[SEARCH]")?;
         session.wait_for(start, b"No match: x")?;
         ensure!(
-            !session.screen.screen().contents().contains("Ark required"),
+            !session
+                .screen
+                .screen()
+                .contents()
+                .contains("Archive operation failed"),
             "Search x triggered extraction"
         );
         let start = session.output.len();
@@ -3757,7 +3701,11 @@ fn extract_shortcut_alerts_for_missing_ark_and_does_not_run_in_other_modes() -> 
         session.wait_for(start, b"[SHELL]")?;
         session.wait_for(start, b"EXTRACT_MODE_TEXT_x")?;
         ensure!(
-            !session.screen.screen().contents().contains("Ark required"),
+            !session
+                .screen
+                .screen()
+                .contents()
+                .contains("Archive operation failed"),
             "Shell input x triggered extraction"
         );
         let start = session.output.len();
@@ -3781,8 +3729,12 @@ fn extract_shortcut_alerts_for_missing_ark_and_does_not_run_in_other_modes() -> 
         session.terminal.write_all(b"ggx")?;
         session.wait_for(start, b"Select an archive file")?;
         ensure!(
-            !session.screen.screen().contents().contains("Ark required"),
-            "Parent entry was sent to Ark"
+            !session
+                .screen
+                .screen()
+                .contents()
+                .contains("Archive operation failed"),
+            "Parent entry was sent to unzip"
         );
         let start = session.output.len();
         session.terminal.write_all(b"\x1b")?;
@@ -3792,18 +3744,22 @@ fn extract_shortcut_alerts_for_missing_ark_and_does_not_run_in_other_modes() -> 
         session.terminal.write_all(b"x")?;
         session.wait_for(start, b"Extract confirmation")?;
         ensure!(
-            !session.screen.screen().contents().contains("Ark required"),
-            "Ark was invoked before approval"
+            !session
+                .screen
+                .screen()
+                .contents()
+                .contains("Archive operation failed"),
+            "unzip was invoked before approval"
         );
         let start = session.output.len();
         session.terminal.write_all(b"y\r")?;
-        session.wait_for(start, b"Ark required")?;
-        session.wait_for(start, b"Install ark")?;
+        session.wait_for(start, b"Archive operation failed")?;
+        session.wait_for(start, b"Install unzip")?;
         ensure!(
             !session.output[start..]
                 .windows(b"Press Enter to return".len())
                 .any(|w| w == b"Press Enter to return"),
-            "Missing Ark waited for Enter"
+            "Missing unzip waited for Enter"
         );
         let start = session.output.len();
         session.terminal.write_all(b"\x1b")?;
@@ -3817,22 +3773,21 @@ fn extract_shortcut_alerts_for_missing_ark_and_does_not_run_in_other_modes() -> 
         );
         ensure!(
             fs::read(root.join("renamed.zip"))? == b"unchanged archive",
-            "Missing Ark damaged source or cursor"
+            "Missing unzip damaged source or cursor"
         );
         ensure!(
             fs::read(&marker)? == format!("{}\n", root.display()).as_bytes(),
-            "Missing Ark changed cwd"
+            "Missing unzip changed cwd"
         );
         Ok(())
     })();
-    eprintln!("Removing missing Ark fixtures {}", root.display());
+    eprintln!("Removing missing unzip fixtures {}", root.display());
     fs::remove_dir_all(&root)?;
     result
 }
 
 #[test]
 fn compression_dialog_selects_formats_previews_names_and_protects_existing_outputs() -> Result<()> {
-    use std::os::unix::{ffi::OsStringExt, fs::PermissionsExt};
     let fixture = test_temp_dir()?.join(format!(
         "vd-compress-{}-{}",
         std::process::id(),
@@ -3841,30 +3796,6 @@ fn compression_dialog_selects_formats_previews_names_and_protects_existing_outpu
     eprintln!("Writing compression dialog fixtures {}", fixture.display());
     fs::create_dir(&fixture)?;
     let result = (|| -> Result<()> {
-        let bin = fixture.join("bin");
-        fs::create_dir(&bin)?;
-        let ark = bin.join("ark");
-        eprintln!("Writing controlled Ark compressor {}", ark.display());
-        fs::write(
-            &ark,
-            r#"#!/bin/sh
-set -eu
-printf '%s\0' "$@" > "$ARK_RECORD/args"
-pwd -L > "$ARK_RECORD/cwd"
-archive=$2
-printf 'ARK_COMPRESS_RUNNING\n'
-IFS= read -r response
-case "$response" in
-  cancel) exit 9 ;;
-  empty) exit 0 ;;
-esac
-printf 'compressed fixture' > "$archive"
-"#,
-        )?;
-        fs::set_permissions(&ark, fs::Permissions::from_mode(0o700))?;
-        let search_path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
-            &std::env::var_os("PATH").context("PATH missing")?,
-        )))?;
         for (format_index, extension) in [".tar.zst", ".zip", ".tar.gz", ".7z"]
             .into_iter()
             .enumerate()
@@ -3875,13 +3806,7 @@ printf 'compressed fixture' > "$archive"
             fs::write(&source, b"source payload")?;
             fs::write(root.join("keep.txt"), b"negative control")?;
             let marker = fixture.join(format!("cwd-{format_index}"));
-            let mut session = Session::launch_with_env(
-                "/bin/bash",
-                &root,
-                &marker,
-                &search_path,
-                &[("ARK_RECORD", root.as_os_str())],
-            )?;
+            let mut session = Session::launch("/bin/bash", &root, &marker)?;
             session.terminal.write_all(b"/source\rC")?;
             session.wait_for(0, b"[COMPRESS]")?;
             ensure!(
@@ -3897,18 +3822,21 @@ printf 'compressed fixture' > "$archive"
                 .lines()
                 .find(|line| line.contains("Format:"))
                 .context("Format selection missing")?;
-            let positions: Vec<_> = [".tar.zst", ".zip", ".tar.gz", ".7z"]
-                .iter()
-                .map(|extension| format_line.find(extension).unwrap())
+            let extensions: Vec<_> = format_line
+                .split_whitespace()
+                .filter(|word| word.starts_with('.'))
                 .collect();
             ensure!(
-                positions.windows(2).all(|pair| pair[0] < pair[1]),
-                "Format order differs from requested order"
+                extensions == [".tar.zst", ".zip", ".tar.gz", ".7z", ".gz"],
+                "Unexpected archive formats: {extensions:?}"
             );
             let start = session.output.len();
             session.terminal.write_all(b"\x1b")?;
             session.wait_for(start, b"Compression cancelled")?;
-            ensure!(!root.join("args").exists(), "Esc cancellation invoked Ark");
+            ensure!(
+                !root.join("source.tar.tar.zst").exists(),
+                "Esc published output"
+            );
             session.terminal.write_all(b"/folder\rC")?;
             session.wait_for(session.output.len().saturating_sub(1), b"[COMPRESS]")?;
             ensure!(
@@ -3925,7 +3853,10 @@ printf 'compressed fixture' > "$archive"
                 .terminal
                 .write_all(b"\x1b[B\x1b[A\x1b[B\x1b[B\x1b[C\x1b[D\x1b[C\r")?;
             session.wait_for(start, b"Compression cancelled")?;
-            ensure!(!root.join("args").exists(), "Cancel button invoked Ark");
+            ensure!(
+                !root.join("folder.tar.zst").exists(),
+                "Cancel button published output"
+            );
             session
                 .terminal
                 .write_all(b"/source\r /folder\r /keep\rC")?;
@@ -3959,7 +3890,6 @@ printf 'compressed fixture' > "$archive"
             let start = session.output.len();
             session.terminal.write_all(b"\r")?;
             session.wait_for(start, b"Destination already exists")?;
-            ensure!(!root.join("args").exists(), "Existing output reached Ark");
             eprintln!("Reading protected output {}", destination.display());
             ensure!(
                 fs::read(&destination)? == b"EXISTING",
@@ -3972,34 +3902,6 @@ printf 'compressed fixture' > "$archive"
             } else {
                 b"\t\r"
             })?; // Name -> OK -> start
-            session.wait_for(start, b"ARK_COMPRESS_RUNNING")?;
-            eprintln!(
-                "Reading recorded Ark arguments {}",
-                root.join("args").display()
-            );
-            let bytes = fs::read(root.join("args"))?;
-            let args: Vec<_> = bytes
-                .split(|byte| *byte == 0)
-                .filter(|part| !part.is_empty())
-                .collect();
-            ensure!(
-                args.len() == 4
-                    && args[0] == b"--add-to"
-                    && args[2] == b"./folder.name"
-                    && args[3] == b"./source.tar.gz",
-                "Wrong archive inputs or command flags: {args:?}"
-            );
-            let staging = PathBuf::from(std::ffi::OsString::from_vec(args[1].to_vec()));
-            ensure!(
-                staging.file_name() == destination.file_name() && staging.parent().unwrap() != root,
-                "Archive was not staged safely"
-            );
-            ensure!(
-                !destination.exists(),
-                "Destination appeared before compressor completion"
-            );
-            let start = session.output.len();
-            session.terminal.write_all(b"finish\r")?;
             session.wait_for(start, b"Created archive:")?;
             ensure!(
                 session.screen.screen().contents().contains("2 marked"),
@@ -4011,17 +3913,12 @@ printf 'compressed fixture' > "$archive"
                 source.display()
             );
             ensure!(
-                fs::read(&destination)? == b"compressed fixture"
-                    && fs::read(&source)? == b"source payload",
+                destination.metadata()?.len() > 0 && fs::read(&source)? == b"source payload",
                 "Compression output/source check failed"
             );
             ensure!(
                 fs::read(root.join("keep.txt"))? == b"negative control",
                 "Compression changed unselected file"
-            );
-            ensure!(
-                !staging.parent().unwrap().exists(),
-                "Working archive folder was left behind"
             );
             session.finish()?;
         }
@@ -4050,17 +3947,17 @@ fn compression_failures_preserve_sources_and_clean_working_folders() -> Result<(
             symlink("/usr/bin/mktemp", bin.join("mktemp"))?;
             symlink("/usr/bin/rm", bin.join("rm"))?;
             if case != "missing" {
-                let ark = bin.join("ark");
-                eprintln!("Writing controlled compressor {}", ark.display());
+                let tar = bin.join("tar");
+                eprintln!("Writing controlled compressor {}", tar.display());
                 fs::write(
-                    &ark,
+                    &tar,
                     if case == "cancelled" {
-                        "#!/bin/sh\nprintf partial > \"$2\"\nexit 9\n"
+                        "#!/bin/sh\nprintf partial > \"$3\"\nexit 9\n"
                     } else {
                         "#!/bin/sh\nexit 0\n"
                     },
                 )?;
-                fs::set_permissions(&ark, fs::Permissions::from_mode(0o700))?;
+                fs::set_permissions(&tar, fs::Permissions::from_mode(0o700))?;
             }
             let source = root.join("source.txt");
             fs::write(&source, b"preserved source")?;
@@ -4092,14 +3989,10 @@ fn compression_failures_preserve_sources_and_clean_working_folders() -> Result<(
             session.wait_for(start, b"[NORMAL]")?;
             let start = session.output.len();
             session.terminal.write_all(b"/source\rC\r")?;
-            session.wait_for(
-                start,
-                if case == "missing" {
-                    b"Ark required"
-                } else {
-                    b"Operation failed"
-                },
-            )?;
+            session.wait_for(start, b"Archive operation failed")?;
+            if case == "missing" {
+                session.wait_for(start, b"Install tar")?;
+            }
             if case == "cancelled" {
                 ensure!(
                     session
@@ -4144,13 +4037,13 @@ fn compression_failures_preserve_sources_and_clean_working_folders() -> Result<(
 }
 
 #[test]
-fn compression_with_real_ark_preserves_contents_in_all_four_formats() -> Result<()> {
+fn archive_round_trips_preserve_contents_in_all_five_formats() -> Result<()> {
     let fixture = test_temp_dir()?.join(format!(
-        "vd-real-ark-{}-{}",
+        "vd-roundtrip-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     ));
-    eprintln!("Writing real Ark fixtures {}", fixture.display());
+    eprintln!("Writing real archive fixtures {}", fixture.display());
     fs::create_dir(&fixture)?;
     let result = (|| -> Result<()> {
         let root = fixture.join("inputs");
@@ -4166,8 +4059,7 @@ fn compression_with_real_ark_preserves_contents_in_all_four_formats() -> Result<
         fs::write(root.join("keep.txt"), b"unselected negative control")?;
         let search_path = std::env::var_os("PATH").context("PATH missing")?;
         let config = fixture.join("config");
-        let cache = fixture.join("cache");
-        for (index, extension) in [".tar.zst", ".zip", ".tar.gz", ".7z"]
+        for (index, extension) in [".tar.zst", ".zip", ".tar.gz", ".7z", ".gz"]
             .into_iter()
             .enumerate()
         {
@@ -4177,14 +4069,34 @@ fn compression_with_real_ark_preserves_contents_in_all_four_formats() -> Result<
                 &fixture.join(format!("cwd-{index}")),
                 &search_path,
                 &[
-                    ("QT_QPA_PLATFORM", std::ffi::OsStr::new("offscreen")),
+                    ("DISPLAY", std::ffi::OsStr::new("")),
+                    ("WAYLAND_DISPLAY", std::ffi::OsStr::new("")),
                     ("XDG_CONFIG_HOME", config.as_os_str()),
-                    ("XDG_CACHE_HOME", cache.as_os_str()),
                 ],
             )?;
             let start = session.output.len();
             // Fresh sessions start unmarked; keep.txt is deliberately never selected.
             session.terminal.write_all(b"/file space\r /folder\r C")?;
+            if extension == ".gz" {
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b[D\r")?;
+                session.wait_for(start, b"Use .tar.gz for multiple files or folders")?;
+                ensure!(
+                    !root.join("inputs.gz").exists(),
+                    "Multiple files produced .gz"
+                );
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b")?;
+                session.wait_for(start, b"[NORMAL]")?;
+                let start = session.output.len();
+                session.terminal.write_all(b"\x01/folder\rC\x1b[D\r")?;
+                session.wait_for(start, b"Archive operation failed")?;
+                session.wait_for(start, b"Use .tar.gz for multiple files or folders")?;
+                let start = session.output.len();
+                session.terminal.write_all(b"\x1b")?;
+                session.wait_for(start, b"[NORMAL]")?;
+                session.terminal.write_all(b"/file space\rC")?;
+            }
             for _ in 0..index {
                 session.terminal.write_all(b"\x1b[C")?;
             }
@@ -4204,45 +4116,56 @@ fn compression_with_real_ark_preserves_contents_in_all_four_formats() -> Result<
                 "Reading archive members independently {}",
                 archive.display()
             );
-            let mut listing = if extension.starts_with(".tar") {
-                let mut command = Command::new("tar");
-                command.arg("-tf").arg(&archive);
-                command
-            } else {
-                let mut command = Command::new("7z");
-                command.args(["l", "-slt"]).arg(&archive);
-                command
-            };
-            let output = listing.output()?;
-            ensure!(
-                output.status.success(),
-                "Cannot list {}: {:?}",
-                archive.display(),
-                output
-            );
-            ensure!(
-                !String::from_utf8_lossy(&output.stdout).contains("keep.txt"),
-                "Unselected file was archived"
-            );
-            for (member, bytes) in expected {
-                let mut reader = if extension.starts_with(".tar") {
+            if extension != ".gz" {
+                let mut listing = if extension.starts_with(".tar") {
                     let mut command = Command::new("tar");
-                    command.arg("-xOf").arg(&archive).arg(member);
+                    command.arg("-tf").arg(&archive);
                     command
                 } else {
                     let mut command = Command::new("7z");
-                    command.args(["x", "-so"]).arg(&archive).arg(member);
+                    command.args(["l", "-slt"]).arg(&archive);
                     command
                 };
-                let output = reader.output()?;
+                let output = listing.output()?;
                 ensure!(
-                    output.status.success() && output.stdout == bytes,
-                    "Archive member {member} has incorrect content: {output:?}"
+                    output.status.success(),
+                    "Cannot list {}: {:?}",
+                    archive.display(),
+                    output
                 );
-                eprintln!("Reading untouched source {}", root.join(member).display());
                 ensure!(
-                    fs::read(root.join(member))? == bytes,
-                    "Compression changed source"
+                    !String::from_utf8_lossy(&output.stdout).contains("keep.txt"),
+                    "Unselected file was archived"
+                );
+                for (member, bytes) in expected {
+                    let mut reader = if extension.starts_with(".tar") {
+                        let mut command = Command::new("tar");
+                        command.arg("-xOf").arg(&archive).arg(member);
+                        command
+                    } else {
+                        let mut command = Command::new("7z");
+                        command.args(["x", "-so"]).arg(&archive).arg(member);
+                        command
+                    };
+                    let output = reader.output()?;
+                    ensure!(
+                        output.status.success() && output.stdout == bytes,
+                        "Archive member {member} has incorrect content: {output:?}"
+                    );
+                    eprintln!("Reading untouched source {}", root.join(member).display());
+                    ensure!(
+                        fs::read(root.join(member))? == bytes,
+                        "Compression changed source"
+                    );
+                }
+            } else {
+                let output = Command::new("gzip")
+                    .args(["-dc", "--"])
+                    .arg(&archive)
+                    .output()?;
+                ensure!(
+                    output.status.success() && output.stdout == expected[0].1,
+                    "Gzip member did not match source"
                 );
             }
             ensure!(
@@ -4250,12 +4173,202 @@ fn compression_with_real_ark_preserves_contents_in_all_four_formats() -> Result<
                 "Compression changed unselected file"
             );
             session.finish()?;
+
+            let extraction = fixture.join(format!("extraction-{index}"));
+            eprintln!("Writing extraction fixture {}", extraction.display());
+            fs::create_dir(&extraction)?;
+            let archive_name = if extension == ".zip" {
+                "roundtrip [1]*.zip".to_owned()
+            } else {
+                format!("roundtrip{extension}")
+            };
+            fs::rename(&archive, extraction.join(&archive_name))?;
+            if extension == ".zip" {
+                fs::write(
+                    extraction.join("roundtrip 1-neighbor.zip"),
+                    b"unselected ZIP negative control",
+                )?;
+            }
+            let mut session = Session::launch(
+                "/bin/bash",
+                &extraction,
+                &fixture.join(format!("extract-cwd-{index}")),
+            )?;
+            let start = session.output.len();
+            session.terminal.write_all(if extension == ".zip" {
+                b"/roundtrip [\rxy\r"
+            } else {
+                b"/roundtrip\rxy\r"
+            })?;
+            session.wait_for(start, b"Extraction complete")?;
+            let output = extraction.join(archive_name.trim_end_matches(extension));
+            eprintln!("Reading extracted output {}", output.display());
+            if extension == ".gz" {
+                ensure!(
+                    fs::read(&output)? == expected[0].1,
+                    "Incorrect decompressed output"
+                );
+            } else {
+                for (member, bytes) in expected {
+                    ensure!(
+                        fs::read(output.join(member))? == bytes,
+                        "Incorrect extracted member {member}"
+                    );
+                }
+                ensure!(
+                    !output.join("keep.txt").exists(),
+                    "Extraction included unselected content"
+                );
+            }
+            ensure!(
+                !extraction.join("file space.txt").exists(),
+                "Multi-entry archive extracted beside its container"
+            );
+            session.finish()?;
         }
         Ok(())
     })();
-    eprintln!("Removing real Ark fixtures {}", fixture.display());
+    eprintln!("Removing real archive fixtures {}", fixture.display());
     fs::remove_dir_all(&fixture)?;
     result
+}
+
+#[test]
+#[ignore = "Run through tests/sftp_e2e.py or tests/sftp_localhost.py"]
+fn sftp_remote_archives_preserve_payloads_and_automatic_folders() -> Result<()> {
+    let fixture =
+        PathBuf::from(std::env::var_os("VIMDIR_SFTP_FIXTURE").context("Use an SFTP test runner")?);
+    let host = std::env::var("VIMDIR_SFTP_TEST_HOST").unwrap_or_else(|_| "vimdir-e2e".into());
+    let local = fixture.join("archive-local");
+    let remote = fixture.join("archive-remote");
+    let input = fixture.join("archive-input");
+    eprintln!(
+        "Writing archive fixtures in {}, {}, and {}",
+        local.display(),
+        remote.display(),
+        input.display()
+    );
+    fs::create_dir_all(local.join("home"))?;
+    fs::create_dir(&remote)?;
+    fs::create_dir_all(input.join("wrapped"))?;
+    fs::write(remote.join("one ' $.txt"), b"first remote payload")?;
+    fs::write(remote.join("two.txt"), b"second remote payload")?;
+    fs::write(remote.join("keep.txt"), b"unselected remote payload")?;
+    fs::write(input.join("wrapped/nested.txt"), b"nested remote payload")?;
+    ensure!(
+        Command::new("tar")
+            .current_dir(&input)
+            .arg("-czf")
+            .arg(remote.join("single-folder.tar.gz"))
+            .arg("wrapped")
+            .status()?
+            .success(),
+        "Failed to create single-folder archive fixture"
+    );
+    let path = std::env::join_paths(std::iter::once(fixture.join("bin")).chain(
+        std::env::split_paths(&std::env::var_os("PATH").context("PATH missing")?),
+    ))?;
+    let mut session = Session::launch_with_env(
+        "/bin/bash",
+        &local,
+        &local.join("cwd"),
+        &path,
+        &[
+            ("DISPLAY", std::ffi::OsStr::new("")),
+            ("WAYLAND_DISPLAY", std::ffi::OsStr::new("")),
+        ],
+    )?;
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(format!("s{host} '{}'\r", remote.display()).as_bytes())?;
+    session.wait_for(start, b"two.txt")?;
+
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(b"/one\r /two\r /keep\rC\x1b[D\r")?;
+    session.wait_for(start, b"Use .tar.gz for multiple files or folders")?;
+    ensure!(
+        !remote.join("archive-remote.gz").exists(),
+        "Multiple remote inputs produced gzip"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\x1b[D\x1b[D\t\x15bundle\r")?;
+    session.wait_for(start, b"bundle.tar.gz")?;
+    session.wait_for(start, b"Created archive:")?;
+    let bundle = remote.join("bundle.tar.gz");
+    eprintln!("Reading remote archive members {}", bundle.display());
+    let members = Command::new("tar").arg("-tf").arg(&bundle).output()?;
+    ensure!(
+        members.status.success() && members.stdout == b"one ' $.txt\ntwo.txt\n",
+        "Wrong remote archive members: {members:?}"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"\x01/bundle\rxy\r")?;
+    session.wait_for(start, b"Extraction complete")?;
+    eprintln!("Reading extracted remote files in {}", remote.display());
+    ensure!(
+        fs::read(remote.join("bundle/one ' $.txt"))? == b"first remote payload",
+        "Incorrect remote tar.gz output"
+    );
+    ensure!(
+        fs::read(remote.join("bundle/two.txt"))? == b"second remote payload",
+        "Incorrect second remote tar.gz output"
+    );
+    ensure!(
+        !remote.join("bundle/keep.txt").exists(),
+        "Remote archive included unselected input"
+    );
+
+    let start = session.output.len();
+    session.terminal.write_all(b"/single-folder\rxy\r")?;
+    session.wait_for(start, b"Extraction complete")?;
+    ensure!(
+        fs::read(remote.join("wrapped/nested.txt"))? == b"nested remote payload",
+        "Remote single folder extracted to the wrong place"
+    );
+    ensure!(
+        !remote.join("single-folder").exists(),
+        "Remote extraction added a second wrapper"
+    );
+
+    let start = session.output.len();
+    session
+        .terminal
+        .write_all(b"/one\rC\x1b[D\t\x15raw ' $HOME\r")?;
+    session.wait_for(start, b"Created archive:")?;
+    let gzip = remote.join("raw ' $HOME.gz");
+    eprintln!("Reading remote gzip archive {}", gzip.display());
+    let payload = Command::new("gzip")
+        .args(["-dc", "--"])
+        .arg(&gzip)
+        .output()?;
+    ensure!(
+        payload.status.success() && payload.stdout == b"first remote payload",
+        "Wrong remote gzip payload"
+    );
+    let start = session.output.len();
+    session.terminal.write_all(b"/raw\rxy\r")?;
+    session.wait_for(start, b"Extraction complete")?;
+    ensure!(
+        fs::read(remote.join("raw ' $HOME"))? == b"first remote payload",
+        "Incorrect remote gzip extraction"
+    );
+
+    ensure!(
+        fs::read(remote.join("keep.txt"))? == b"unselected remote payload"
+            && fs::read(remote.join("one ' $.txt"))? == b"first remote payload"
+            && fs::read_dir(&local)?.all(|entry| entry
+                .is_ok_and(|entry| !entry.file_name().to_string_lossy().ends_with(".gz"))),
+        "Archive operation modified unselected data, a source, or the local pane"
+    );
+    ensure!(
+        fs::read_dir(&remote)?.all(|entry| entry
+            .is_ok_and(|entry| !entry.file_name().to_string_lossy().starts_with(".vimdir-"))),
+        "Remote archive operation left staging directories"
+    );
+    session.finish()
 }
 
 #[test]
@@ -7270,6 +7383,8 @@ fn sftp_remote_command_menu_shows_available_actions_and_dispatches_them() -> Res
         "Switch pane",
         "Permanently delete",
         "Refresh",
+        "Compress",
+        "Extract",
     ] {
         ensure!(
             labels.iter().any(|label| label.starts_with(action)),
@@ -7280,8 +7395,6 @@ fn sftp_remote_command_menu_shows_available_actions_and_dispatches_them() -> Res
         "Move to trash",
         "Shell command",
         "MCD",
-        "Compress",
-        "Extract",
         "Edit",
         "Columns",
         "Connect SSH/SFTP",

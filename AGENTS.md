@@ -14,7 +14,8 @@ Vimdir is a Rust 2024 Linux terminal file manager using Crossterm/Ratatui.
 - `src/remote.rs`, `src/remote_actions.rs`: OpenSSH/SFTP jobs and pane orchestration.
 - `src/connections.rs`, `src/preview.rs`: recent targets, completion, and bounded remote previews.
 - `src/bookmarks.rs`: persistent a–z directory bookmarks, isolated locally and by resolved SSH user/host.
-- `src/tree.rs`, `src/compress.rs`, `src/config.rs`: MCD navigation, archive creation, and viewer configuration.
+- `src/archive.rs`, `src/compress.rs`: headless local and SSH archive jobs and the compression dialog.
+- `src/tree.rs`, `src/config.rs`: MCD navigation and viewer configuration.
 - `shell/vimdir.sh`: Bash/Zsh integration for cwd handoff and suspend/resume.
 - `tests/shell_cd.rs`: executable PTY tests; `tests/slow_directory.c`: slow-read simulation.
 - `tests/support/recursive_find.rs`: recursive-find PTY cases shared with the SSH runner.
@@ -77,7 +78,7 @@ Never bind F11 in Vimdir. Many terminal emulators use it to toggle full screen.
 
 Recommend tests and obtain user acceptance before writing them. Use descriptive behavior-based `#[test]` names. PTY tests use `vt100`; verify independent filesystem/process state, include negative controls, and clean fixtures. Run focused checks before broader checks.
 
-Tests need Bash, Zsh, GIO, less, gzip, a C compiler, Ark/backends, tar, zstd, and 7z. Cross-filesystem tests need distinct filesystems (`VIMDIR_CROSS_FS_TEST_DIR`). Opt-in `tests/sftp_localhost.py` uses passwordless localhost SSH with rsync/gzip; `tests/sftp_e2e.py` manages isolated sshd through PM2. Keep fixtures disposable and HOME/XDG state isolated.
+Tests need Bash, Zsh, GIO, less, gzip, a C compiler, tar, zstd, zip, unzip, and 7z. Cross-filesystem tests need distinct filesystems (`VIMDIR_CROSS_FS_TEST_DIR`). Opt-in `tests/sftp_localhost.py` uses passwordless localhost SSH with rsync/gzip; `tests/sftp_e2e.py` manages isolated sshd through PM2. Keep fixtures disposable and HOME/XDG state isolated.
 
 ## Commit & Pull Request Guidelines
 

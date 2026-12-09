@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, future::BoxFuture};
 use openssh_sftp_client::{Sftp, SftpOptions};
 use std::{
+    ffi::OsStr,
     fs,
     io::ErrorKind,
     os::unix::{
@@ -130,6 +131,7 @@ pub enum Outcome {
     Information(String),
     Changed,
     Preview(Prepared),
+    Archive(Result<String>),
 }
 
 pub struct Job {
@@ -139,19 +141,52 @@ pub struct Job {
     pub description: String,
 }
 
-struct Reporter {
+impl Job {
+    pub(crate) fn start(
+        description: String,
+        operation: impl FnOnce(&Reporter) -> Result<Outcome> + Send + 'static,
+    ) -> Result<Self> {
+        let (tx, events) = mpsc::sync_channel(16);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let bytes = Arc::new(AtomicU64::new(0));
+        let reporter = Reporter {
+            sender: tx.clone(),
+            bytes: bytes.clone(),
+            cancel: cancel.clone(),
+        };
+        std::thread::Builder::new()
+            .name("vimdir-operation".into())
+            .spawn(move || {
+                let result = operation(&reporter);
+                let _ = tx.send(Progress::Done(result)); // The browser may already be closed.
+            })?;
+        Ok(Self {
+            bytes,
+            cancel,
+            events,
+            description,
+        })
+    }
+}
+
+pub(crate) struct Reporter {
     sender: SyncSender<Progress>,
     bytes: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
 }
 
 impl Reporter {
-    fn item(&self, path: PathBuf) -> Result<()> {
+    pub(crate) fn item(&self, path: PathBuf) -> Result<()> {
+        self.check_cancelled()?;
+        let _ = self.sender.try_send(Progress::Item(path)); // Progress may coalesce; completion is delivered reliably.
+        Ok(())
+    }
+
+    pub(crate) fn check_cancelled(&self) -> Result<()> {
         ensure!(
             !self.cancel.load(Ordering::Relaxed),
             "Operation cancelled; partial work may remain"
         );
-        let _ = self.sender.try_send(Progress::Item(path)); // Progress may coalesce; completion is delivered reliably.
         Ok(())
     }
 
@@ -521,18 +556,28 @@ impl Remote {
     }
 
     pub fn job(self: &Arc<Self>, description: String, task: Task) -> Result<Job> {
-        let (tx, events) = mpsc::sync_channel(16);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let signal = cancel.clone();
         let remote = self.clone();
-        let bytes = Arc::new(AtomicU64::new(0));
-        let reporter = Reporter {
-            sender: tx.clone(),
-            bytes: bytes.clone(),
-            cancel: signal.clone(),
-        };
-        std::thread::Builder::new().name("sftp-operation".into()).spawn(move || {
-            let result = remote.runtime.block_on(async {
+        Job::start(description, move |reporter| remote.run_task(task, reporter))
+    }
+
+    pub(crate) fn archive_fs(&self) -> openssh_sftp_client::fs::Fs {
+        self.sftp.fs()
+    }
+
+    pub(crate) fn archive_command(&self, script: &OsStr) -> tokio::process::Command {
+        let mut command = tokio::process::Command::new("ssh");
+        command
+            .args(["-T", "-o", "BatchMode=yes", "-S"])
+            .arg(&self.control)
+            .args(["--", &self.host])
+            .arg(script);
+        command
+    }
+
+    fn run_task(&self, task: Task, reporter: &Reporter) -> Result<Outcome> {
+        let remote = self;
+        let signal = &reporter.cancel;
+        remote.runtime.block_on(async {
                 let mut staging = None;
                 let result = async {
                     let operation = async {
@@ -546,7 +591,7 @@ impl Remote {
                                 return remote.preview(&path, &reporter.bytes).await.map(Outcome::Preview);
                             }
                             Task::Copy(transfer) => {
-                                remote.copy_transfer(transfer, &reporter, &mut staging).await?;
+                                remote.copy_transfer(transfer, reporter, &mut staging).await?;
                             }
                             Task::Mkdir(path) => { remote.trace("WRITE SFTP mkdir", &path)?; remote.sftp.fs().create_dir(path).await?; }
                             Task::Rename(plan) => {
@@ -578,7 +623,7 @@ impl Remote {
                                 }
                             }
                             Task::Delete(paths) => {
-                                for path in paths { remote.remove_one(&path, &reporter, 0).await?; }
+                                for path in paths { remote.remove_one(&path, reporter, 0).await?; }
                             }
                         }
                         Ok::<_, anyhow::Error>(Outcome::Changed)
@@ -615,14 +660,6 @@ impl Remote {
                     }
                 }
                 result
-            });
-            let _ = tx.send(Progress::Done(result)); // Closing the browser is the concrete recovery path.
-        })?;
-        Ok(Job {
-            cancel,
-            events,
-            description,
-            bytes,
         })
     }
 
@@ -630,7 +667,7 @@ impl Remote {
         logging::trace(Group::Ssh, &format!("{action} {}", self.host), path)
     }
 
-    async fn require_absent(&self, path: &Path) -> Result<()> {
+    pub(crate) async fn require_absent(&self, path: &Path) -> Result<()> {
         self.trace("READ destination preflight", path)?;
         match self.sftp.fs().symlink_metadata(path).await {
             Ok(_) => anyhow::bail!("Destination already exists: {}", path.display()),
@@ -1130,7 +1167,7 @@ impl Remote {
 
     // The high-level library automatically uses POSIX rename, which overwrites.
     // Use standard SFTP v3 RENAME for its no-replacement contract instead.
-    async fn rename_no_replace(&self, source: &Path, target: &Path) -> Result<()> {
+    pub(crate) async fn rename_no_replace(&self, source: &Path, target: &Path) -> Result<()> {
         let mut child = tokio::process::Command::new("ssh")
             .args(["-T", "-o", "BatchMode=yes", "-S"])
             .arg(&self.control)

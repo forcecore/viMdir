@@ -128,12 +128,7 @@ impl Command {
             .iter()
             .copied()
             .filter(|command| match command {
-                Self::Trash
-                | Self::Shell
-                | Self::Tree
-                | Self::Compress
-                | Self::Extract
-                | Self::Edit => context != Context::Remote,
+                Self::Trash | Self::Shell | Self::Tree | Self::Edit => context != Context::Remote,
                 Self::Sync | Self::SwitchPane => context != Context::Local,
                 Self::OneColumn | Self::TwoColumns => context == Context::Local,
                 _ => true,
@@ -184,8 +179,8 @@ impl Command {
             ),
             Self::Sync => ("Synchronize directories (rsync)", "R / :rsync"),
             Self::SwitchPane => ("Switch pane", "Tab"),
-            Self::Compress => ("Compress with Ark", "C"),
-            Self::Extract => ("Extract archives with Ark", "x"),
+            Self::Compress => ("Compress files or folders", "C"),
+            Self::Extract => ("Extract archives here", "x"),
             Self::Delete => ("Permanently delete (confirm)", "D / Shift+Delete"),
             Self::Edit => ("Edit with external editor", "F4"),
             Self::Refresh => ("Refresh", "F5 / Ctrl+R"),

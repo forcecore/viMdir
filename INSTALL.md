@@ -60,7 +60,7 @@ Press **F1** for help and **F12** for the command menu.
 
 - Viewer config: copy `~/.local/share/vimdir/config.example.yaml` to
   `${XDG_CONFIG_HOME:-$HOME/.config}/vimdir/config.yaml` and edit it.
-- Runtime tools: `less` (view/help), `gio` (trash), `ark` (extract/compress),
+- Runtime tools: `less` (view/help), `gio` (trash), `tar`/`zstd`/`zip`/`unzip`/`7z`/`gzip` (archives),
   `ssh`/`scp`/`rsync`/`gzip` (SFTP features), and `file` (F9 info). See
   [External programs](README.md#external-programs).
 

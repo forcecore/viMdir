@@ -58,7 +58,7 @@ vimdir
 
 - 확장자별 뷰어를 설정하려면 `~/.local/share/vimdir/config.example.yaml`을
   `${XDG_CONFIG_HOME:-$HOME/.config}/vimdir/config.yaml`로 복사해 편집합니다.
-- 기능에 따라 `less`(파일 보기와 도움말), `gio`(휴지통), `ark`(압축과 압축 풀기),
+- 기능에 따라 `less`(파일 보기와 도움말), `gio`(휴지통), `tar`/`zstd`/`zip`/`unzip`/`7z`/`gzip`(압축과 압축 풀기),
   `ssh`/`scp`/`rsync`/`gzip`(SFTP 관련 기능), `file`(F9 파일 정보)이 필요합니다.
   자세한 내용은 [외부 프로그램](README.ko.md#외부-프로그램)을 참고하세요.
 

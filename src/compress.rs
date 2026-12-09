@@ -1,16 +1,15 @@
-//! Compression dialog state and safe publication of archives created by Ark.
-use crate::files;
+//! Compression dialog state and destination validation.
 use crate::logging::{self, Group};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs,
     io::ErrorKind,
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const FORMATS: [&str; 4] = [".tar.zst", ".zip", ".tar.gz", ".7z"];
+pub const GZIP: &str = ".gz";
+pub const FORMATS: [&str; 5] = [".tar.zst", ".zip", ".tar.gz", ".7z", GZIP];
+pub const GZIP_INPUT_ERROR: &str = ".gz needs one file. Use .tar.gz for multiple files or folders.";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Focus {
@@ -27,11 +26,6 @@ pub struct Compression {
     pub format: usize,
     pub focus: Focus,
     pub error: String,
-}
-
-pub struct WorkArchive {
-    directory: PathBuf,
-    pub path: PathBuf,
 }
 
 impl Focus {
@@ -81,7 +75,11 @@ impl Compression {
             .join(format!("{}{}", self.name, FORMATS[self.format]))
     }
 
-    pub fn validate_destination(&self) -> Result<PathBuf> {
+    pub fn validate_name(&self) -> Result<PathBuf> {
+        ensure!(
+            FORMATS[self.format] != GZIP || self.targets.len() == 1,
+            "{GZIP_INPUT_ERROR}"
+        );
         ensure!(
             !self.name.is_empty()
                 && self.name != "."
@@ -90,77 +88,17 @@ impl Compression {
                 && !self.name.chars().any(char::is_control),
             "Enter an archive name without directory separators or control characters"
         );
-        let destination = self.destination();
-        logging::trace(
-            Group::Archives,
-            "READ compression destination",
-            &destination,
-        )?;
-        match fs::symlink_metadata(&destination) {
-            Ok(_) => bail!("Destination already exists: {}", destination.display()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(destination),
-            Err(error) => Err(error)
-                .with_context(|| format!("Check archive destination {}", destination.display())),
-        }
+        Ok(self.destination())
     }
 }
 
-impl WorkArchive {
-    pub fn new(destination: &Path) -> Result<Self> {
-        let parent = destination
-            .parent()
-            .context("Archive needs a destination folder")?;
-        let directory = parent.join(format!(
-            ".vimdir-compress-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-        ));
-        logging::trace(
-            Group::Archives,
-            "WRITE compression working folder",
-            &directory,
-        )?;
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&directory)
-            .with_context(|| {
-                format!("Create compression working folder {}", directory.display())
-            })?;
-        let path = directory.join(
-            destination
-                .file_name()
-                .context("Archive needs a filename")?,
-        );
-        Ok(Self { directory, path })
-    }
-
-    pub fn publish(&self, destination: &Path) -> Result<()> {
-        logging::trace(Group::Archives, "READ completed archive", &self.path)?;
-        let metadata = fs::symlink_metadata(&self.path)
-            .with_context(|| format!("Ark did not create {}", self.path.display()))?;
-        ensure!(
-            metadata.is_file() && metadata.len() > 0,
-            "Ark did not produce a nonempty regular archive file"
-        );
-        logging::trace(Group::Archives, "SYNC completed archive", &self.path)?;
-        fs::File::open(&self.path)?.sync_all()?;
-        // The working folder is on the destination filesystem. Atomic no-replace
-        // rename also protects a destination created while Ark was running.
-        files::rename_entry(&self.path, destination, Group::Archives)
-    }
-
-    pub fn remove(&self) -> Result<()> {
-        logging::trace(
-            Group::Archives,
-            "REMOVE compression working folder",
-            &self.directory,
-        )?;
-        fs::remove_dir_all(&self.directory).with_context(|| {
-            format!(
-                "Remove compression working folder {}",
-                self.directory.display()
-            )
-        })
+pub fn require_absent(destination: &Path) -> Result<()> {
+    logging::trace(Group::Archives, "READ archive destination", destination)?;
+    match fs::symlink_metadata(destination) {
+        Ok(_) => bail!("Destination already exists: {}", destination.display()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error)
+            .with_context(|| format!("Check archive destination {}", destination.display())),
     }
 }
 
@@ -205,41 +143,5 @@ mod tests {
             );
         }
         assert!(Compression::new("/tmp".into(), Vec::new()).is_err());
-    }
-
-    #[test]
-    fn publication_never_replaces_a_destination_created_while_compressing() -> Result<()> {
-        let directory = files::temp_dir()?.join(format!(
-            "vd-publish-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
-        ));
-        fs::create_dir(&directory)?;
-        let result = (|| -> Result<()> {
-            let destination = directory.join("result.zip");
-            let work = WorkArchive::new(&destination)?;
-            eprintln!(
-                "Writing staged output {} and competing destination {}",
-                work.path.display(),
-                destination.display()
-            );
-            fs::write(&work.path, b"new archive")?;
-            fs::write(&destination, b"existing archive")?;
-            assert!(work.publish(&destination).is_err());
-            eprintln!("Reading preserved destination {}", destination.display());
-            assert_eq!(fs::read(&destination)?, b"existing archive");
-            fs::remove_file(&destination)?;
-            work.publish(&destination)?;
-            work.remove()?;
-            eprintln!(
-                "Reading newly published destination {}",
-                destination.display()
-            );
-            assert_eq!(fs::read(&destination)?, b"new archive");
-            Ok(())
-        })();
-        eprintln!("Removing publication fixture {}", directory.display());
-        fs::remove_dir_all(directory)?;
-        result
     }
 }

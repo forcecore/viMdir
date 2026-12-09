@@ -1,7 +1,8 @@
 use crate::logging::{self, Group};
 use crate::{
+    archive::{self, Operation as ArchiveOperation},
     bookmarks::{Dialog as BookmarkDialog, Purpose as BookmarkPurpose, Scope as BookmarkScope},
-    compress::{Compression, FORMATS, Focus as CompressionFocus, WorkArchive},
+    compress::{Compression, FORMATS, Focus as CompressionFocus},
     config::Config,
     connections::{self, Prompt as ConnectionPrompt},
     files::{self, Entry, Sort},
@@ -467,6 +468,37 @@ impl App {
                 Ok(Outcome::Preview(prepared)) => {
                     self.ready_preview = Some(prepared);
                     self.status = "Remote preview ready".into();
+                }
+                Ok(Outcome::Archive(result)) => {
+                    self.refresh()?;
+                    match result {
+                        Ok(message) => self.status = message,
+                        Err(error) if cancelled => {
+                            logging::error(
+                                Group::Archives,
+                                &format!("[VIMDIR-8] {error:#}"),
+                                &self.cwd,
+                            )?;
+                            self.status =
+                                "Archive operation cancelled; completed outputs are kept".into();
+                        }
+                        Err(error) => {
+                            logging::error(
+                                Group::Archives,
+                                &format!("[VIMDIR-8] {error:#}"),
+                                &self.cwd,
+                            )?;
+                            let causes = error
+                                .chain()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join("\n\n");
+                            self.view(
+                                "Archive operation failed".into(),
+                                format!("[VIMDIR-8]\n\n{causes}\n\nEsc to return"),
+                            );
+                        }
+                    }
                 }
                 Ok(Outcome::Changed) => {
                     self.refresh()?;
@@ -1145,26 +1177,6 @@ impl App {
         Ok(())
     }
 
-    fn extract_archives(&mut self, terminal: &mut Screen, paths: Vec<PathBuf>) -> Result<()> {
-        logging::trace(Group::Archives, "EXTRACT approved", &self.cwd)?;
-        for path in &paths {
-            logging::trace(Group::Archives, "READ extraction archive", path)?;
-        }
-        logging::trace(Group::Archives, "WRITE extraction destination", &self.cwd)?;
-        let mut command = Command::new("ark");
-        command
-            .args(["--batch", "--autodestination", "--autosubfolder"])
-            .args(&paths);
-        let Some(status) = self.run_ark(terminal, &mut command)? else {
-            return Ok(());
-        };
-        if !status.success() {
-            bail!("Ark extraction exited with {status}; partial extracted files may remain");
-        }
-        self.status = "Ark finished · directory refreshed".into();
-        Ok(())
-    }
-
     fn open_compression(&mut self) -> Result<()> {
         self.visual = None;
         if self.recursive.is_some() {
@@ -1177,74 +1189,9 @@ impl App {
         Ok(())
     }
 
-    fn run_ark(
-        &mut self,
-        terminal: &mut Screen,
-        command: &mut Command,
-    ) -> Result<Option<ExitStatus>> {
-        match self.run_external(
-            terminal,
-            command,
-            ReturnToBrowser::Immediately { intro: None },
-        ) {
-            Ok(status) => Ok(Some(status)),
-            Err(error)
-                if error
-                    .downcast_ref::<io::Error>()
-                    .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
-            {
-                let message = "[VIMDIR-8] Install ark to use archive extraction or compression.";
-                logging::error(Group::Archives, message, &self.cwd)?;
-                self.view("Ark required".into(), format!("{message}\n\nThe ark executable must be available on PATH.\n\n{error:#}\n\nEsc to return"));
-                Ok(None)
-            }
-            Err(error) => Err(error).context("Could not run Ark"),
-        }
-    }
-
-    fn compress_files(
-        &mut self,
-        terminal: &mut Screen,
-        dialog: Compression,
-        destination: PathBuf,
-    ) -> Result<()> {
-        let work = WorkArchive::new(&destination)?;
-        let result = (|| -> Result<bool> {
-            let mut command = Command::new("ark");
-            command.arg("--add-to").arg(&work.path);
-            logging::trace(Group::Archives, "WRITE archive", &work.path)?;
-            for path in &dialog.targets {
-                logging::trace(Group::Archives, "READ compression input", path)?;
-                // Preserve paths relative to the browser/search root inside archives.
-                let name = path
-                    .strip_prefix(&dialog.directory)
-                    .context("Compression input is outside the browsed directory")?;
-                command.arg(Path::new(".").join(name));
-            }
-            let Some(status) = self.run_ark(terminal, &mut command)? else {
-                return Ok(false);
-            };
-            if !status.success() {
-                bail!("Ark compression exited with {status}");
-            }
-            work.publish(&destination)?;
-            Ok(true)
-        })();
-        if let Err(cleanup_error) = work.remove() {
-            return Err(cleanup_error).context(match &result {
-                Ok(_) => format!(
-                    "Compression output may be at {}; working-folder cleanup failed",
-                    destination.display()
-                ),
-                Err(error) => {
-                    format!("Compression failed: {error:#}; working-folder cleanup also failed")
-                }
-            });
-        }
-        if result? {
-            self.refresh()?;
-            self.status = format!("Created archive: {}", destination.display());
-        }
+    fn start_archive(&mut self, operation: ArchiveOperation) -> Result<()> {
+        self.job = Some(archive::start(self.remote.clone(), operation)?);
+        self.status = "Starting archive operation".into();
         Ok(())
     }
 
@@ -1765,7 +1712,7 @@ eval "$vimdir_shell_command""#;
         {
             if key.code == K::Esc {
                 job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                self.status = "Cancelling remote operation".into();
+                self.status = "Cancelling operation".into();
             }
             return Ok(());
         }
@@ -1824,8 +1771,7 @@ eval "$vimdir_shell_command""#;
         if self.remote.is_some()
             && self.modal.is_none()
             && (key.code == K::F(4)
-                || (!key.modifiers.intersects(M::ALT | M::CONTROL)
-                    && matches!(key.code, K::Char('!' | 'C' | 'x'))))
+                || (!key.modifiers.intersects(M::ALT | M::CONTROL) && key.code == K::Char('!')))
         {
             self.status = "This action is available on the local side only".into();
             return Ok(());
@@ -1984,7 +1930,7 @@ eval "$vimdir_shell_command""#;
                             if let Some(job) = &self.job {
                                 job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                             }
-                            self.status = "Cancelling remote operation".into();
+                            self.status = "Cancelling operation".into();
                             return Ok(());
                         }
                         K::Enter => {
@@ -2134,12 +2080,23 @@ eval "$vimdir_shell_command""#;
                             self.status = "Compression cancelled".into();
                             return Ok(());
                         }
-                        K::Enter => match dialog.validate_destination() {
-                            Ok(destination) => {
-                                return self.compress_files(terminal, dialog, destination);
+                        K::Enter => {
+                            let validation = dialog.validate_name().and_then(|destination| {
+                                if self.remote.is_none() {
+                                    crate::compress::require_absent(&destination)?;
+                                }
+                                Ok(destination)
+                            });
+                            match validation {
+                                Ok(destination) => {
+                                    return self.start_archive(ArchiveOperation::Compress(
+                                        dialog,
+                                        destination,
+                                    ));
+                                }
+                                Err(error) => dialog.error = format!("{error:#}"),
                             }
-                            Err(error) => dialog.error = format!("{error:#}"),
-                        },
+                        }
                         K::Backspace if dialog.focus == CompressionFocus::Name => {
                             dialog.name.pop();
                             dialog.error.clear();
@@ -2167,7 +2124,9 @@ eval "$vimdir_shell_command""#;
                     mut confirm,
                 } => {
                     match key.code {
-                        K::Enter if confirm => return self.extract_archives(terminal, targets),
+                        K::Enter if confirm => {
+                            return self.start_archive(ArchiveOperation::Extract(targets));
+                        }
                         K::Enter | K::Esc => {
                             logging::trace(Group::Archives, "EXTRACT cancelled", &self.cwd)?;
                             self.status = "Extraction cancelled".into();

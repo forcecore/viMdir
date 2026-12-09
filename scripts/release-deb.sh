@@ -87,7 +87,7 @@ Section: utils
 Priority: optional
 Depends: libc6 (>= ${glibc_version#GLIBC_})$gcc_dependency
 Recommends: less, libglib2.0-bin
-Suggests: ark, file, openssh-client, rsync
+Suggests: 7zip | p7zip-full, file, gzip, openssh-client, rsync, unzip, zip, zstd
 Homepage: https://github.com/forcecore/viMdir
 Description: modal terminal file manager with Vim keys
  Vimdir provides keyboard-driven file browsing, local and SFTP file operations,

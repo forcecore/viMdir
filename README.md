@@ -176,8 +176,8 @@ are invoked at runtime for the corresponding actions:
 | F4 edit | `$EDITOR`, or `vi` when unset |
 | F9 Info | Optional `file`; for SSH files, `file` and shell access on the server |
 | Trash | `gio`, as described below |
-| `x` Extract here | `ark` (Qt/KDE runtime dependencies; no Rust bindings) |
-| `C` Compress | `ark`, with support for the selected archive format |
+| `x` Extract here | `tar` with the matching decompressor, `unzip`, `7z`, or `gzip`, depending on the format |
+| `C` Compress | `tar` and `zstd` for `.tar.zst`, `tar` and `gzip` for `.tar.gz`, `zip` for `.zip`, `7z` for `.7z`, or `gzip` for `.gz` |
 | `s` SFTP | `ssh` locally and an SSH server with SFTP on the remote host |
 | `c` in SFTP mode | OpenSSH 9.0 or later for local `scp` in SFTP mode |
 | Remote F3 / Enter preview | `gzip` locally and remotely, remote shell access over SSH, and the usual viewer/pager locally |
@@ -314,8 +314,8 @@ in the archive dialog it appears only when the name field is focused.
 | `m`, then `a`–`z` | List bookmark slots and save the current folder to a letter |
 | `'`, then `a`–`z` | List saved folders and jump to a bookmark |
 | `r` / F2 / Alt+R | Rename current entry |
-| `x` | Extract current/marked archives here with Ark |
-| `C` (Shift+C) | Compress current/marked files or folders with Ark |
+| `x` | Extract current/marked archives here |
+| `C` (Shift+C) | Compress current/marked files or folders |
 | `d` / Delete / F8 / Alt+D | Move current/marked entries to trash |
 | `D` / Shift+Delete | Permanently delete with explicit confirmation |
 | `.` / Ctrl+H / Alt+Z | Toggle hidden files |
@@ -609,8 +609,9 @@ Existing rename/move destinations are refused. Cross-filesystem remote moves fai
 explicitly; cross-machine moves are not implemented. **D/Shift+Delete** performs
 confirmed permanent removal, recursively for folders and without following
 symlinks. Remote `d`/Delete/F8 reports that trash is unavailable; it never turns
-into permanent deletion. Remote editing, `!`, Ark, and MCD remain available on
-the local pane. F12 works on both panes and lists the actions available for the
+into permanent deletion. **C** and **x** run archive tools on the SSH host and
+require remote shell access. Editing, `!`, and MCD are local-pane actions.
+F12 works on both panes and lists the actions available for the
 active side, including SSH/SFTP disconnect, pane switching, and rsync.
 
 **Remote preview (F3 / Enter on a file):** files strictly smaller than **10 MB
@@ -672,35 +673,30 @@ archive count and filenames under **Input archive(s)**, followed by the output
 folder under **Extract into**, with **No** selected by default.
 Press **Y then Enter** to start; **N then Enter**, Enter on the default No, or
 **Esc** cancels while preserving marks. Left/Right, h/l, or Tab also switch Yes/No.
-Ark starts only after confirmation, using the captured list of archive paths.
-Vimdir invokes the external program directly:
+Extraction runs on the active pane's host. An archive with one top-level file
+or folder extracts directly beside the archive. Multiple top-level entries
+go in a folder named after the archive, with the full extension removed.
+For example, `bundle.tar.gz` extracts multiple entries into `bundle/`.
 
-```sh
-ark --batch --autodestination --autosubfolder ARCHIVE...
-```
+Vimdir uses a private working folder beside each archive and publishes the
+result after the command succeeds. Existing files and folders are preserved
+and reported as collisions. The directory refreshes automatically, and source
+archives and their marks are preserved. Esc during the job cancels publication
+after the current tool exits and keeps any earlier completed outputs.
 
-Ark supplies Dolphin's automatic-folder behavior: multiple top-level entries
-get an archive-named containing folder; a single file or a single top-level
-folder extracts directly beside the archive. Archive formats and any password,
-progress, collision, or extraction dialogs are handled by Ark. Select archives
-before invoking this action; vimdir does not maintain a separate format whitelist.
-
-Vimdir waits for Ark to exit, then refreshes the directory without an extra Enter
-prompt. Marks remain on surviving archive files. A nonzero exit is reported and
-partial extracted files may remain; inspect Ark's own messages as well. Vimdir
-does not delete the source archives. No target paths means no Ark invocation.
-
-If `ark` is not available on `PATH`, an **Ark required** alert asks you to install
-it. Ark is a runtime dependency for this shortcut; there are no new Cargo or
-system-library build requirements. `x` remains ordinary text in Search and input
-modes and is disabled in the navigation-only F9 chooser.
+Install the tool for the archive format on the active pane's host. Tar
+archives use `tar` and the appropriate decompressor, ZIP uses `unzip`, and
+standalone gzip uses `gzip`. Other formats use `7z` and depend on its installed
+format support. Extraction runs without password prompts. `x` remains
+ordinary text in Search and input modes and is disabled in the F9 chooser.
 
 ## Compress
 
 Press **`C` (Shift+C)** to compress marked files/folders, or the highlighted entry
-when nothing is marked. The dialog offers **`.tar.zst`, `.zip`, `.tar.gz`, `.7z`**
+when nothing is marked. The dialog offers **`.tar.zst`, `.zip`, `.tar.gz`, `.7z`, `.gz`**
 in that order. It shows an editable name without the extension, the output folder
-(the current directory), and a live preview of the combined filename.
+(the current directory), and a live preview of the combined filename. **`.gz`** accepts one regular file.
+Use **`.tar.gz`** to gzip multiple files or folders into one archive.
 
 The suggested name is the single input's stem, or the current directory's stem
 for multiple inputs. Only the last extension is removed: `example.tar.gz`
@@ -711,26 +707,19 @@ The format field starts focused: choose an extension with **Left/Right**.
 **Up/Down** moves between format, name, and the button row; **Left/Right**
 selects OK/Cancel on that row. **Tab / Shift+Tab** also changes fields.
 **Ctrl+U** clears the name. **Enter** starts compression, except on the Cancel
-button; **Esc** or Enter on Cancel closes the dialog without running Ark.
+button. **Esc** or Enter on Cancel closes the dialog.
 `C` remains text in Search/input modes and is disabled in the F9 chooser.
 
-Vimdir calls `ark --add-to OUTPUT INPUT...` directly, passing relative input
-names as separate arguments. Ark chooses the format from the output extension.
-All four formats were verified with the installed Ark; availability elsewhere
-depends on the distribution's Ark plugins, compression libraries, and helper
-packages. Vimdir needs no separate implementation per format and no additional
-Cargo dependencies. Install the appropriate Ark backend if a format is unavailable.
+The command-line tool for the chosen format runs on the active pane's host.
+Archives keep input paths relative to the browsed directory. The output is
+staged in a private folder beside the destination and published after the
+tool succeeds and creates a nonempty regular file. Existing outputs, including
+symlinks, are refused.
 
-Existing outputs, including symlinks, are refused. Ark writes into a private
-working folder beside the destination; after a successful exit and a nonempty
-regular output file, vimdir publishes it without replacing an existing file.
-Failures remove the working folder and preserve inputs. A process crash can
-leave a `.vimdir-compress-*` folder; enable `logging.archives` to record its lifecycle.
-Ark handles passwords, progress, and backend errors in its own dialogs. Some Ark
-errors can return exit status zero; vimdir checks that an output was produced
-but does not perform an archive-integrity test. Inspect Ark's messages too.
-Afterward the directory refreshes and surviving marks remain selected.
-Missing `ark` shows the same installation alert as extraction.
+Vimdir removes staging after success or a handled failure, preserves inputs,
+and refreshes the listing and surviving marks. A process crash can leave a
+`.vimdir-compress-*` or `.vimdir-extract-*` folder. Enable `logging.archives`
+to record its path.
 
 ## File information (F9)
 
@@ -1020,8 +1009,9 @@ navigation keeps the previous cwd and history; cancelled results are discarded.
 question was declined or that the file could not be read. Check the file path
 and permissions if you intended to view it; declining requires no action.
 
-`[VIMDIR-8]` means vimdir could not find `ark` for extraction or compression.
-Install Ark and ensure `ark` is available on `PATH`, then retry `x` or `C`.
+`[VIMDIR-8]` records an archive operation failure. Check the dialog for the
+backend error or output collision. If a tool is missing, install it on the
+active pane's host and ensure it is on `PATH` before retrying.
 
 `[VIMDIR-9]` indicates an SSH/SFTP connection or control-folder cleanup problem.
 Check OpenSSH's messages, your host alias/configuration, remote SFTP access, and
@@ -1206,19 +1196,11 @@ copies, and cwd handoff. Filenames include spaces, quotes, Unicode, newlines,
 wildcards, shell metacharacters, and non-UTF-8 bytes. Unselected files and
 nonexecuted filename text provide negative controls.
 
-Extraction shortcut tests put a controlled Ark executable on `PATH` and verify
-confirmation before invocation, default-No/Enter/N/Esc cancellation, flags, literal
-archive arguments, marked-file priority, directory refresh, retained marks, and
-nonzero/cancelled operation recovery. An isolated `PATH` with no Ark
-checks the install alert; Search/input/F9 and parent-entry cases are negative
-controls. Source files and final shell cwd are checked independently on disk.
-
-Compression tests cover format order, single/multiple-input stem suggestions,
-name editing and previews, cancellation, marked inputs, overwrite refusal,
-publication races, missing Ark, and failure cleanup. A real-Ark PTY test creates
-all four formats and checks member payloads using independent `tar`/`7z` readers,
-with an unselected file as a negative control. Running that test requires `ark`
-with all four format backends, `tar`, `zstd`, and `7z`; Qt runs offscreen.
+Archive PTY tests check confirmation, mode guards, automatic folder placement,
+format selection, gzip input validation, overwrite refusal, backend failures,
+and staging cleanup. They round-trip all five formats with the command-line
+tools and check payloads and unselected inputs independently. The SFTP runner
+also verifies archive creation and extraction on the server.
 
 Suspend/resume tests use interactive Bash and Zsh with a controlling PTY. They
 verify the kernel's stopped-job state, terminal ownership and settings, `fg`,

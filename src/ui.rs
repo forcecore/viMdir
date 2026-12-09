@@ -46,12 +46,12 @@ NORMAL / VISUAL
 
 FILES AND COMMANDS
   c / Insert / Alt+C  Copy current/marked entries
-  C (Shift+C)         Compress current/marked files/folders with Ark
+  C (Shift+C)         Compress current/marked files or folders
   M / F6 / Alt+M      Move current/marked entries
   m                   List a-z bookmark slots; choose a letter to save this folder
   '                   List saved folders; choose a letter to jump
   r / F2 / Alt+R      Rename current entry
-  x                   Confirm extraction here with Ark (default No)
+  x                   Confirm extraction here (default No)
   d / Delete / F8     Move current/marked entries to trash
   D / Shift+Delete    Permanently delete, with explicit confirmation
   F3 / Alt+V          View by extension config, or $PAGER / less
@@ -178,7 +178,8 @@ MCD
   Directory symlinks  Excluded to prevent cycles
 
 COMPRESSION (C)
-  Formats             .tar.zst, .zip, .tar.gz, .7z; format starts focused
+  Formats             .tar.zst, .zip, .tar.gz, .7z, .gz; format starts focused
+  .gz                 One regular file; choose .tar.gz for multiple files or folders
   Up/Down             Move between format, editable name, and buttons
   Left/Right          Change format, or choose OK/Cancel on the button row
   Tab / Shift+Tab     Move between fields and buttons
@@ -209,7 +210,11 @@ Existing destinations are never overwritten. Trash uses GIO and never
 falls back to permanent deletion. Copy/move failures can leave partial
 work; inspect the error and operation log. Cross-filesystem moves ask
 before copying and removing sources; Y then Enter approves, Esc cancels.
-Archive viewing uses your configured viewer; extraction uses Ark.
+EXTRACTION (x)
+  One top-level item  Extract directly beside the archive
+  Multiple items      Extract into a folder named after the archive
+  Archive tools       tar, zstd, zip/unzip, 7z, gzip as needed by format
+  Esc during job      Stop before publishing the current output
 SFTP
   :ssh DEST [DIR]     Connect directly; quote remote folders containing spaces
   :ssh                Open the connection prompt; failures remain editable there
@@ -244,7 +249,8 @@ SFTP
   Remote preview      F3 / Enter: strictly less than 10,000,000 bytes (10 MB)
   Preview tools       gzip locally/remotely, plus remote SSH shell access
   Preview cleanup     Temporary copy removed after viewer exits; edits not uploaded
-  Remote limitations  Edit, shell, Ark and MCD are local only
+  C / x               Compress / extract on the server with its command-line tools
+  Remote limitations  Edit, interactive shell commands and MCD are local only
   Remote F9 Info      Uses file on the server when available; no download
                       Metadata remains visible if file or shell access fails
 
@@ -632,8 +638,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     )));
                 }
                 frame.render_widget(Paragraph::new(names).style(base()), regions[2]);
+                let parent = targets[0].parent();
+                let destination = if let Some(parent) = parent
+                    && targets.iter().all(|path| path.parent() == Some(parent))
+                {
+                    parent.join("").display().to_string()
+                } else {
+                    "each archive's own directory".into()
+                };
                 frame.render_widget(
-                    Paragraph::new(format!("Extract into: {}", app.cwd.join("").display()))
+                    Paragraph::new(format!("Extract into: {destination}"))
                         .style(base().fg(Color::Yellow)),
                     regions[3],
                 );
@@ -1466,7 +1480,7 @@ fn draw_compression(frame: &mut Frame, area: Rect, dialog: &Compression) {
     let popup = centered(
         area,
         area.width.saturating_sub(4).min(100),
-        12.min(area.height.saturating_sub(2)),
+        13.min(area.height.saturating_sub(2)),
     );
     frame.render_widget(Clear, popup);
     let block = Block::default()
@@ -1483,7 +1497,7 @@ fn draw_compression(frame: &mut Frame, area: Rect, dialog: &Compression) {
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(2),
-        Constraint::Length(1),
+        Constraint::Length(2),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
@@ -1555,7 +1569,9 @@ fn draw_compression(frame: &mut Frame, area: Rect, dialog: &Compression) {
         rows[5],
     );
     frame.render_widget(
-        Paragraph::new(dialog.error.as_str()).style(base().fg(Color::Yellow)),
+        Paragraph::new(dialog.error.as_str())
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .style(base().fg(Color::Yellow)),
         rows[6],
     );
     let buttons = Line::from(vec![
