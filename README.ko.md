@@ -25,6 +25,26 @@ MDIR 방식의 탐색과 Vim 키를 한곳에 담았으며 Rust로 구현했습�
 
 ## 릴리스 설치
 
+### Debian 또는 Ubuntu 패키지
+
+시스템 아키텍처에 맞는 `.deb`를 APT로 설치합니다. 예제의 파일명은 내려받거나
+직접 빌드한 파일명으로 바꿉니다.
+
+```sh
+sudo apt install ./vimdir_VERSION_ARCH.deb
+```
+
+`~/.bashrc` 또는 `~/.zshrc`에 다음 줄을 추가하고 새 셸을 엽니다.
+
+```sh
+source /usr/share/vimdir/vimdir.sh
+```
+
+실행 파일은 `/usr/bin/vimdir`, 예제 설정은 `/usr/share/vimdir/config.example.yaml`,
+문서는 `/usr/share/doc/vimdir/`에 설치됩니다.
+
+### Linux 릴리스 압축 파일
+
 Linux용 릴리스 압축 파일을 풀면 파일명에서 `.tar.gz`를 뺀 이름의 폴더 하나가
 생깁니다. 폴더 안의 파일을 `~/.local`에 바로 설치하려면 압축을 풀 때 최상위
 폴더를 제외합니다.
@@ -66,6 +86,16 @@ source "$HOME/opt/vimdir/share/vimdir/vimdir.sh"
 수 있습니다. 버전에는 빌드 머신의 현지 날짜(`YYYY.mm.dd`)를 사용합니다. 같은 날,
 같은 대상과 출력 디렉터리에 새 릴리스를 만들면 기존 파일을 보존하고 버전에
 `-rev2`, `-rev3` 등을 붙입니다.
+
+### Debian 패키지 빌드하기
+
+GNU/Linux Rust 호스트에서 `./scripts/release-deb.sh`를 실행합니다. 빌드에는
+`dpkg-deb`, `dpkg-architecture`(Debian 또는 Ubuntu의 `dpkg-dev` 패키지),
+`readelf`(`binutils` 패키지)가 필요합니다. 잠금 파일을 사용해 릴리스를 빌드하고
+`target/dist/vimdir_<YYYY.mm.dd>-<리비전>_<아키텍처>.deb`를 생성합니다. 첫 번째
+인수로 출력 디렉터리를 지정할 수 있습니다. 기존 패키지를 보관하면 같은 날 다음
+리비전 번호가 붙습니다. 배포용 패키지는 지원하려는 가장 오래된 Debian 또는
+Ubuntu 환경에서 빌드해 해당 환경의 glibc를 사용할 수 있도록 합니다.
 
 ## 소스에서 실행하고 셸과 연동하기
 

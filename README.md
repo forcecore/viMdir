@@ -24,6 +24,26 @@ brings MDIR-style browsing and Vim keys together in an application written in Ru
 
 ## Install a release
 
+### Debian or Ubuntu package
+
+Install the `.deb` for your architecture system-wide with APT. Replace the
+example filename with the one you downloaded or built.
+
+```sh
+sudo apt install ./vimdir_VERSION_ARCH.deb
+```
+
+Add this line to `~/.bashrc` or `~/.zshrc`, then open a new shell:
+
+```sh
+source /usr/share/vimdir/vimdir.sh
+```
+
+The package installs the executable at `/usr/bin/vimdir`, the example config at
+`/usr/share/vimdir/config.example.yaml`, and the docs under `/usr/share/doc/vimdir/`.
+
+### Linux tarball
+
 The Linux archive for your platform extracts into a single folder named after
 the archive, without `.tar.gz`. To install its contents into `~/.local`, strip
 that outer folder during extraction.
@@ -70,6 +90,16 @@ Pass an output directory to write elsewhere. Releases use the local date
 (`YYYY.mm.dd`). For the same target and output directory, additional releases
 on that date append `-rev2`, `-rev3`, and so on to the version. Keep earlier
 archives in that directory so the script can pick the next available revision.
+
+### Build a Debian package
+
+Run `./scripts/release-deb.sh` on a GNU/Linux Rust host with `dpkg-deb`,
+`dpkg-architecture` (from `dpkg-dev` on Debian or Ubuntu), and `readelf` (from
+`binutils`). The script builds a locked release and writes
+`target/dist/vimdir_<YYYY.mm.dd>-<revision>_<architecture>.deb`. Pass an output
+directory to write elsewhere. Keep earlier packages there to advance the
+revision. For distribution, build on the oldest Debian or Ubuntu release you
+intend to support so the binary can use that release's glibc.
 
 ## Run from source — and return your shell to the directory you browsed
 

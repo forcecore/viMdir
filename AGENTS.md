@@ -49,6 +49,12 @@ source its `share/vimdir/vimdir.sh`. To smoke-test a release, use a temporary
 install prefix and run `vimdir --help` in Bash and Zsh. See the
 [README](README.md#install-a-release) for shell startup setup.
 
+Run `./scripts/release-deb.sh [OUTPUT_DIRECTORY]` for a Debian package. It
+builds for the current GNU/Linux Rust host and defaults to `target/dist/`.
+The package installs `/usr/bin/vimdir` and `/usr/share/vimdir/vimdir.sh`.
+See the [README](README.md#build-a-debian-package) for build dependencies and
+compatibility guidance.
+
 ## Coding Style & Naming Conventions
 
 Use four-space indentation and `rustfmt.toml`. Use `snake_case` functions/modules, `PascalCase` types, and `SCREAMING_SNAKE_CASE` constants. Prefer early returns, focused modules, and contextual errors. Preserve logical paths, modal keys, bounded listings, and destructive-action confirmations. Log filesystem paths through `files::trace`.
