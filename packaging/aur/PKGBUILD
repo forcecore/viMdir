@@ -1,0 +1,46 @@
+# Maintainer: forcecore
+pkgname=vimdir
+pkgver=2026.11.26
+pkgrel=1
+pkgdesc='Modal terminal file manager with Vim-style keys'
+arch=('x86_64')
+url='https://github.com/forcecore/viMdir'
+license=('MIT')
+options=('!debug')
+depends=('glibc' 'libgcc')
+makedepends=('rust')
+optdepends=(
+    'ark: extract and create archives'
+    'file: identify file types in the information dialog'
+    'glib2: move files to the trash with gio'
+    'gzip: decompress remote file previews'
+    'less: default pager for help and file viewing'
+    'openssh: browse and transfer files over SFTP'
+    'rsync: synchronize local and remote directories'
+)
+_tag=${pkgver//./-}
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz")
+sha256sums=('2936f69d777f44e8cc551170109bf7eecc6acb5b352aa3de6d044bf9d9024cf9')
+
+prepare() {
+    cd "viMdir-$_tag"
+    cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+    cd "viMdir-$_tag"
+    cargo build --frozen --release --bin vimdir --target-dir target
+}
+
+check() {
+    cd "viMdir-$_tag"
+    cargo test --frozen --bin vimdir --target-dir target -- --test-threads=1
+}
+
+package() {
+    cd "viMdir-$_tag"
+    install -Dm755 target/release/vimdir "$pkgdir/usr/bin/vimdir"
+    install -Dm644 -t "$pkgdir/usr/share/vimdir" shell/vimdir.sh config.example.yaml
+    install -Dm644 -t "$pkgdir/usr/share/doc/vimdir" README.md README.ko.md INSTALL.md INSTALL.ko.md
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/vimdir/LICENSE"
+}

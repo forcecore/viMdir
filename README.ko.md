@@ -34,6 +34,18 @@ MDIR 방식의 탐색과 Vim 키를 한곳에 담았으며 Rust로 구현했습�
 sudo apt install ./vimdir_VERSION_ARCH.deb
 ```
 
+### Arch Linux 패키지
+
+`base-devel`을 설치한 뒤, 소스 체크아웃에서 다음 명령으로 패키지를 빌드하고
+설치합니다.
+
+```sh
+cd packaging/aur
+makepkg -si
+```
+
+### Debian, Ubuntu, Arch 패키지의 셸 연동 설정하기
+
 `~/.bashrc` 또는 `~/.zshrc`에 다음 줄을 추가하고 새 셸을 엽니다.
 
 ```sh

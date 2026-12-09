@@ -33,13 +33,24 @@ example filename with the one you downloaded or built.
 sudo apt install ./vimdir_VERSION_ARCH.deb
 ```
 
+### Arch Linux package
+
+With `base-devel` installed, run these commands from the source checkout:
+
+```sh
+cd packaging/aur
+makepkg -si
+```
+
+### Shell integration for packaged installs
+
 Add this line to `~/.bashrc` or `~/.zshrc`, then open a new shell:
 
 ```sh
 source /usr/share/vimdir/vimdir.sh
 ```
 
-The package installs the executable at `/usr/bin/vimdir`, the example config at
+These packages install the executable at `/usr/bin/vimdir`, the example config at
 `/usr/share/vimdir/config.example.yaml`, and the docs under `/usr/share/doc/vimdir/`.
 
 ### Linux tarball
