@@ -21,9 +21,18 @@ viewers:
   # Commands are argument lists, not shell code: a literal "|" won't make a pipe.
   # For pipelines, invoke a shell explicitly and pass $path separately.
   # "vimdir-viewer" fills sh's $0; $path becomes $1. Quote "$1" for safe filenames.
+  # Enter and F3 list archive members in less or display the decompressed gzip file.
+  tar.gz:
+    command: ["sh", "-c", 'tar -tvf "$1" | less', "vimdir-viewer", "$path"]
+  tar.zst:
+    command: ["sh", "-c", 'tar -tvf "$1" | less', "vimdir-viewer", "$path"]
+  zip:
+    command: ["sh", "-c", '7z l -spd -- "$1" | less', "vimdir-viewer", "$path"]
+  7z:
+    command: ["sh", "-c", '7z l -spd -- "$1" | less', "vimdir-viewer", "$path"]
+  gz:
+    command: ["zless", "$path"]
   log.gz:
     command: ["sh", "-c", 'zcat -- "$1" | less', "vimdir-viewer", "$path"]
   # Optional leading dots and mixed case work too: .PDF, Pdf, and pdf are equivalent.
   # Compound extensions take priority over shorter ones (tar.gz before gz).
-  # tar.gz:
-  #   command: ["/absolute/path/to/your-archive-viewer", "$path"]
