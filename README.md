@@ -717,9 +717,9 @@ tool succeeds and creates a nonempty regular file. Existing outputs, including
 symlinks, are refused.
 
 Vimdir removes staging after success or a handled failure, preserves inputs,
-and refreshes the listing and surviving marks. A process crash can leave a
-`.vimdir-compress-*` or `.vimdir-extract-*` folder. Enable `logging.archives`
-to record its path.
+and refreshes the listing. Successful compression clears the active pane's
+marks. A process crash can leave a `.vimdir-compress-*` or `.vimdir-extract-*`
+folder. Enable `logging.archives` to record its path.
 
 ## File information (F9)
 

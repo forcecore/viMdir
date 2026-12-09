@@ -186,6 +186,7 @@ COMPRESSION (C)
   Ctrl+U / Backspace  Clear / edit name; combined output filename is shown
   Name field          Text cursor appears while the archive name is focused
   Enter / Esc         Create archive (unless on Cancel) / cancel
+  After success       Clear marks in the active pane
 
 FILE VIEWING
   F3 / Enter          Use configured extension viewer, or $PAGER / less

@@ -470,9 +470,17 @@ impl App {
                     self.status = "Remote preview ready".into();
                 }
                 Ok(Outcome::Archive(result)) => {
+                    if matches!(&result, Ok(archive::Completion::Compressed(_))) {
+                        self.selected.clear();
+                    }
                     self.refresh()?;
                     match result {
-                        Ok(message) => self.status = message,
+                        Ok(archive::Completion::Compressed(destination)) => {
+                            self.status = format!("Created archive: {}", destination.display());
+                        }
+                        Ok(archive::Completion::Extracted) => {
+                            self.status = "Extraction complete".into();
+                        }
                         Err(error) if cancelled => {
                             logging::error(
                                 Group::Archives,

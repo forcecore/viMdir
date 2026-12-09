@@ -131,7 +131,7 @@ pub enum Outcome {
     Information(String),
     Changed,
     Preview(Prepared),
-    Archive(Result<String>),
+    Archive(Result<crate::archive::Completion>),
 }
 
 pub struct Job {

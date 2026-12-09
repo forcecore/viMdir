@@ -26,6 +26,11 @@ pub enum Operation {
     Extract(Vec<PathBuf>),
 }
 
+pub enum Completion {
+    Compressed(PathBuf),
+    Extracted,
+}
+
 pub fn start(remote: Option<Arc<Remote>>, operation: Operation) -> Result<Job> {
     let description = match operation {
         Operation::Compress(..) => "Compressing",
@@ -43,12 +48,12 @@ pub fn start(remote: Option<Arc<Remote>>, operation: Operation) -> Result<Job> {
 struct Backend<'a>(Option<&'a Remote>);
 
 impl Backend<'_> {
-    async fn run(&self, operation: Operation, reporter: &Reporter) -> Result<String> {
+    async fn run(&self, operation: Operation, reporter: &Reporter) -> Result<Completion> {
         match operation {
             Operation::Compress(dialog, destination) => {
                 reporter.item(destination.clone())?;
                 self.compress(&dialog, &destination, reporter).await?;
-                Ok(format!("Created archive: {}", destination.display()))
+                Ok(Completion::Compressed(destination))
             }
             Operation::Extract(paths) => {
                 for path in paths {
@@ -57,7 +62,7 @@ impl Backend<'_> {
                         .await
                         .with_context(|| format!("Extract {}", path.display()))?;
                 }
-                Ok("Extraction complete".into())
+                Ok(Completion::Extracted)
             }
         }
     }

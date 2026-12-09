@@ -179,7 +179,7 @@ impl Command {
             ),
             Self::Sync => ("Synchronize directories (rsync)", "R / :rsync"),
             Self::SwitchPane => ("Switch pane", "Tab"),
-            Self::Compress => ("Compress files or folders", "C"),
+            Self::Compress => ("Compress (clear marks on success)", "C"),
             Self::Extract => ("Extract archives here", "x"),
             Self::Delete => ("Permanently delete (confirm)", "D / Shift+Delete"),
             Self::Edit => ("Edit with external editor", "F4"),

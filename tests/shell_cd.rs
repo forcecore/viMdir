@@ -3890,6 +3890,10 @@ fn compression_dialog_selects_formats_previews_names_and_protects_existing_outpu
             let start = session.output.len();
             session.terminal.write_all(b"\r")?;
             session.wait_for(start, b"Destination already exists")?;
+            ensure!(
+                session.screen.screen().contents().contains("2 marked"),
+                "Rejected compression cleared marks"
+            );
             eprintln!("Reading protected output {}", destination.display());
             ensure!(
                 fs::read(&destination)? == b"EXISTING",
@@ -3904,8 +3908,8 @@ fn compression_dialog_selects_formats_previews_names_and_protects_existing_outpu
             })?; // Name -> OK -> start
             session.wait_for(start, b"Created archive:")?;
             ensure!(
-                session.screen.screen().contents().contains("2 marked"),
-                "Compression lost marks"
+                session.screen.screen().contents().contains("0 marked"),
+                "Successful compression left marks selected"
             );
             eprintln!(
                 "Reading output {} and untouched source {}",
@@ -4297,6 +4301,10 @@ fn sftp_remote_archives_preserve_payloads_and_automatic_folders() -> Result<()> 
     session.terminal.write_all(b"\x1b[D\x1b[D\t\x15bundle\r")?;
     session.wait_for(start, b"bundle.tar.gz")?;
     session.wait_for(start, b"Created archive:")?;
+    ensure!(
+        session.screen.screen().contents().contains("0 marked"),
+        "Successful remote compression left marks selected"
+    );
     let bundle = remote.join("bundle.tar.gz");
     eprintln!("Reading remote archive members {}", bundle.display());
     let members = Command::new("tar").arg("-tf").arg(&bundle).output()?;
@@ -4305,7 +4313,7 @@ fn sftp_remote_archives_preserve_payloads_and_automatic_folders() -> Result<()> 
         "Wrong remote archive members: {members:?}"
     );
     let start = session.output.len();
-    session.terminal.write_all(b"\x01/bundle\rxy\r")?;
+    session.terminal.write_all(b"/bundle\rxy\r")?;
     session.wait_for(start, b"Extraction complete")?;
     eprintln!("Reading extracted remote files in {}", remote.display());
     ensure!(
