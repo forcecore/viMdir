@@ -19,8 +19,9 @@ Press `/` to search and `F12` to explore commands. Next time, press `r` to renam
 - **Easy to pick up.** Coming from `vifm` or another terminal file manager?
   The screen shows common shortcuts, and F12 lists the available commands and
   their keys for the active pane. Highlight a command and press Enter to run it.
-- **One directory at a time.** Simple approached used by Dolphin and Thunar.
-  We don't need Midnight Commander's dual panes all the time!
+- **One directory, two columns.** On a wide terminal, press `Alt+2` to see
+  more files at once. The same local directory listing continues from the left
+  column into the right. Press `Alt+1` to give long filenames more room.
 - **SFTP and rsync.** Browse and transfer files over SFTP, and preview or run
   rsync synchronization between local and remote directories.
 
