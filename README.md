@@ -5,7 +5,9 @@ English · [한국어](README.ko.md) · [Quick start](INSTALL.md)
 A simple Linux terminal file manager for anyone who misses MDIR III. Vimdir
 brings MDIR-style browsing and Vim keys together in an application written in Rust.
 
-![Vimdir screenshot](imgs/vimdir.png)
+![Search for keys.md and rename it to shortcuts.md in viMdir](imgs/demo.gif)
+
+Press `/` to search and `F12` to explore commands. Next time, press `r` to rename directly.
 
 ## Why Vimdir?
 
@@ -21,6 +23,8 @@ brings MDIR-style browsing and Vim keys together in an application written in Ru
   We don't need Midnight Commander's dual panes all the time!
 - **SFTP and rsync.** Browse and transfer files over SFTP, and preview or run
   rsync synchronization between local and remote directories.
+
+[Watch how to copy files using bookmarks or F9](#file-operations).
 
 ## Install a release
 
@@ -740,6 +744,8 @@ The F12 **File information + optional type** action uses the same behavior.
 F9 inside a copy/move destination browser still chooses its current directory.
 
 ## File operations
+
+![Mark files with Space and press c to copy to a bookmark, or browse for a destination with F9](imgs/copy.gif)
 
 Operations apply to marked entries, or the current entry if nothing is marked.
 Rename always applies to the current entry. Copy/move accept an existing target
